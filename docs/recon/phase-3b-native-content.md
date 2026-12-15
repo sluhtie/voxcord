@@ -99,6 +99,26 @@ our panels means calling those same builders with our strings/state.
 6. **Retire** the `WKWebView` panel once B/C are stable (keep it as a fallback behind a
    flag until then).
 
+## Live-test finding (Step 1) — the navigation blocker
+
+Step 1 shipped and was tested on 2.0.101321:
+- ✅ `installed native settings-content placeholder render hook at 0x1053d1af8 (rva=0x441daf8)`
+  — the hook installs cleanly, Discord stays stable.
+- ❌ The hook **never fires** when a Voxcord category is clicked.
+
+Root cause (static analysis): the content dispatch (callers `0x3fed3a8`, `0x3fef6e8`)
+selects the page from a **byte enum at offset `0x18`** of the settings view object
+(selector `0x1040011d4`: `ldrb w8,[x0,#0x18]`; values 0/1 → real pages, ≥3 → placeholder).
+Our forged sidebar row's click closure only opens the `WKWebView`; it does **not** mutate
+that enum or request a GPUI re-render, so Discord never re-renders the content area and the
+placeholder render is never reached.
+
+**Consequence:** rendering native content requires hijacking Discord's internal settings
+navigation — from our row's click, set the page enum to an unported value **and** drive a
+GPUI model update so a redraw is scheduled — then our placeholder hook emits Voxcord content.
+That is a materially larger, more fragile effort (GPUI state-machine integration + more live
+testing) than Milestone A implied. Decision pending with the user.
+
 ## Risks / honesty
 
 - `kit.rs` builders are deep GPUI call-chains (not a flat struct like `SidebarListEntry`);
