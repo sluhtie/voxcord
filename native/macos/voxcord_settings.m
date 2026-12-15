@@ -13,6 +13,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <objc/runtime.h>
 #include <dispatch/dispatch.h>
 #include <libkern/OSCacheControl.h>
 #include <mach-o/dyld.h>
@@ -65,15 +66,10 @@ static char g_ui_base_url[256] = "http://127.0.0.1:18445";
 // External (non-static) so the page-selector asm replacement can reference it via @PAGE.
 volatile int g_active_voxcord_tab = 0; // 0=none, 1=overview, 2=plugins, 3=themes
 
-// Click action (Box<dyn Fn> data + vtable) of the row Discord currently shows as selected,
-// captured from the latest sidebar build. Replaying it after a Voxcord click makes Discord
-// redraw its settings content (equivalent to re-clicking the current category).
-typedef void (*RowClickFn)(void *self, void *a1, void *a2, void *a3, void *a4);
-static void *g_sel_data = NULL;
-static const uintptr_t *g_sel_vtable = NULL;
-static void *g_pending_sel_data = NULL;
-static const uintptr_t *g_pending_sel_vtable = NULL;
-static volatile bool g_logged_sel_replay = false;
+// Diagnostics: dump the real sidebar rows of the next build(s) to the log so we can find the
+// field Discord uses for its "selected" highlight. Bounded to a few dumps per launch.
+static volatile int g_diag_dump_pending = 1; // also dump the very first build (nothing active)
+static volatile int g_diag_dumps_done = 0;
 static volatile int64_t g_last_voxcord_click_ms = 0;
 static volatile uint16_t g_borrowed_icon = 0xa2;
 static volatile bool g_logged_inject = false;
@@ -124,6 +120,69 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
         return ptr && len == lit_len && memcmp(ptr, lit, lit_len) == 0;
     }
     return false;
+}
+
+// Copies an inline (tag <= 23) or static (tag 24) SharedString into a C buffer for logging.
+static void shared_string_to_c(const uint8_t *ss, char *out, size_t cap) {
+    if (cap == 0) return;
+    out[0] = '\0';
+    uint8_t tag = ss[0];
+    const char *p = NULL;
+    size_t len = 0;
+    if (tag <= 23) {
+        p = (const char *)(ss + 1);
+        len = tag;
+    } else if (tag == 24) {
+        memcpy(&p, ss + 8, sizeof(p));
+        memcpy(&len, ss + 16, sizeof(len));
+    } else {
+        snprintf(out, cap, "<tag%u>", (unsigned)tag);
+        return;
+    }
+    if (!p) return;
+    if (len >= cap) len = cap - 1;
+    memcpy(out, p, len);
+    out[len] = '\0';
+}
+
+// Makes Discord re-render its whole window on the next frame, the same way a focus change
+// does: re-sends "window became key" to the window's delegate. Discord's UI layer handles
+// that by refreshing the window (and defers the work to its own executor), which re-renders
+// the cached settings content view so the page-selector override takes effect.
+static void voxcord_request_full_redraw(void) {
+    static bool logged_ok = false;
+    static bool logged_missing = false;
+    NSWindow *win = [NSApp keyWindow] ?: [NSApp mainWindow];
+    if (!win || !win.isKeyWindow) {
+        if (!logged_missing) {
+            logged_missing = true;
+            voxcord_log("full redraw skipped: Discord window is not key");
+        }
+        return;
+    }
+    id target = nil;
+    if ([win.delegate respondsToSelector:@selector(windowDidBecomeKey:)]) {
+        target = win.delegate;
+    } else if ([win respondsToSelector:@selector(windowDidBecomeKey:)]) {
+        target = win;
+    }
+    if (!target) {
+        if (!logged_missing) {
+            logged_missing = true;
+            voxcord_log("full redraw skipped: no windowDidBecomeKey: responder");
+        }
+        return;
+    }
+    NSNotification *note =
+        [NSNotification notificationWithName:NSWindowDidBecomeKeyNotification object:win];
+    [target windowDidBecomeKey:note];
+    if (!logged_ok) {
+        logged_ok = true;
+        char buf[160];
+        snprintf(buf, sizeof(buf), "requested full window redraw via key-status refresh (%s)",
+                 object_getClassName(target));
+        voxcord_log(buf);
+    }
 }
 
 // ---- Native Embedded WKWebView Panel Inside Discord's NSWindow ----
@@ -352,27 +411,19 @@ static void voxcord_row_clicked(void *self_ptr, void *a1, void *a2, void *a3, vo
                                               }];
     });
 
-    // Our own action does not ask Discord to redraw its content area. Replay the click action
-    // of the row Discord currently has selected (same arguments GPUI just gave us): Discord
-    // then redraws the content as if that category were clicked again, and the page-selector
-    // override routes that redraw to the native Voxcord page.
-    if (g_sel_vtable) {
-        RowClickFn call = (RowClickFn)g_sel_vtable[5]; // dyn Fn vtable: [drop,size,align,call_once,call_mut,call]
-        if (call) {
-            if (!g_logged_sel_replay) {
-                g_logged_sel_replay = true;
-                const struct mach_header_64 *h =
-                    (const struct mach_header_64 *)_dyld_get_image_header(0);
-                snprintf(buf, sizeof(buf),
-                         "replaying selected settings row action to redraw content (call rva=0x%llx)",
-                         (unsigned long long)((uintptr_t)call - (uintptr_t)h));
-                voxcord_log(buf);
-            }
-            call(g_sel_data, a1, a2, a3, a4);
-        }
-    } else {
-        voxcord_log("no selected settings row captured yet; content redraw not triggered");
-    }
+    // Our own action does not make Discord redraw its (cached) content area. A window focus
+    // change does: it triggers a full-window refresh (observed live: a macOS screenshot made the
+    // Voxcord page appear). Re-send "window became key" once GPUI has finished handling this
+    // click, so the next frame re-renders everything and the page-selector override routes the
+    // content to the native Voxcord page.
+    g_diag_dump_pending = 1; // dump the next sidebar build (diagnostics for row selection)
+    dispatch_async(dispatch_get_main_queue(), ^{
+        voxcord_request_full_redraw();
+    });
+    (void)a1;
+    (void)a2;
+    (void)a3;
+    (void)a4;
 
     // Webview intentionally still DISABLED during Milestone A (native content WIP).
 }
@@ -463,15 +514,21 @@ static void hook_push_entry(void *vec, PhoenixSidebarEntry *entry) {
                 g_borrowed_icon = row_icon;
             }
 
-            // Remember the click action of the row Discord currently shows as selected, so a
-            // Voxcord click can replay it to make Discord redraw its content area (see
-            // voxcord_row_clicked). Committed at the end of this sidebar build (Log Out row).
-            const void *row_vtable = NULL;
-            memcpy(&row_vtable, &entry->raw[0x58], sizeof(row_vtable));
-            if (entry->raw[0xa2] == 1 && row_vtable != (const void *)g_voxcord_click_vtable) {
-                memcpy(&g_pending_sel_data, &entry->raw[0x50], sizeof(g_pending_sel_data));
-                g_pending_sel_vtable = (const uintptr_t *)row_vtable;
+            // Diagnostics: log this row's id/label and tail bytes (0x60..0xa8) so we can find
+            // the field behind Discord's "selected" highlight.
+            if (g_diag_dump_pending && g_diag_dumps_done < 4) {
+                char id[48], label[48], hex[2 * 0x48 + 1];
+                shared_string_to_c(&entry->raw[8], id, sizeof(id));
+                shared_string_to_c(&entry->raw[0x20], label, sizeof(label));
+                for (int i = 0; i < 0x48; i++) {
+                    snprintf(&hex[2 * i], 3, "%02x", entry->raw[0x60 + i]);
+                }
+                char line[320];
+                snprintf(line, sizeof(line), "diag row flag=%d id=%s label=%s 60..a8=%s",
+                         (int)g_active_voxcord_tab, id, label, hex);
+                voxcord_log(line);
             }
+
             // While a Voxcord page is shown, only our row should look selected.
             if (g_active_voxcord_tab != 0) {
                 entry->raw[0xa2] = 0;
@@ -481,11 +538,12 @@ static void hook_push_entry(void *vec, PhoenixSidebarEntry *entry) {
             return;
         }
 
-        // End of this sidebar build: publish the selected-row action captured above.
-        g_sel_data = g_pending_sel_data;
-        g_sel_vtable = g_pending_sel_vtable;
-        g_pending_sel_data = NULL;
-        g_pending_sel_vtable = NULL;
+        // End of this sidebar build: close out a pending diagnostics dump.
+        if (g_diag_dump_pending && g_diag_dumps_done < 4) {
+            g_diag_dump_pending = 0;
+            g_diag_dumps_done++;
+            voxcord_log("diag end of sidebar build");
+        }
 
         // Right before "Log Out", inject the native VOXCORD category!
         g_in_hook = true;
