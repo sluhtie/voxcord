@@ -12,6 +12,7 @@
 // - Never modifies original Discord.app binaries.
 
 #import <Cocoa/Cocoa.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <WebKit/WebKit.h>
 #include <dispatch/dispatch.h>
 #include <libkern/OSCacheControl.h>
@@ -130,10 +131,19 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 @property (nonatomic, assign) BOOL shouldBeVisible;
 @property (nonatomic, assign) NSRect lastPanelFrame; // content-view coords (= container frame)
 @property (nonatomic, assign) NSRect lastModalFrame; // content-view coords (whole settings card)
+@property (nonatomic, assign) BOOL detectedModalValid;
+@property (nonatomic, assign) NSRect detectedModalRect; // auto-detected card (content-view coords)
+@property (nonatomic, assign) int64_t lastDetectMs;
+@property (nonatomic, assign) BOOL loggedCaptureState;
+@property (nonatomic, assign) int modalGoneCount; // consecutive "no modal" detections (debounce)
+@property (nonatomic, assign) CGFloat lastWinW;
+@property (nonatomic, assign) CGFloat lastWinH;
+@property (nonatomic, assign) int64_t lastSizeChangeMs;
 + (instancetype)shared;
 - (void)showTab:(int)tab;
 - (void)hidePanel;
 - (void)reassert;
+- (int)detectModalForWindow:(NSWindow *)win;
 @end
 
 // Discord Phoenix's User Settings is a centered rounded MODAL card, not a full-window overlay.
@@ -179,10 +189,11 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
             return ev;
         }];
 
-        // Hide the panel only when the user clearly leaves the Voxcord page: a click in the
-        // settings sidebar (left of the panel, inside the card) or on the dimmed backdrop
-        // (outside the card). A click anywhere in the content area — even in a thin gap next to
-        // the webview from an imperfect fit — keeps the panel open.
+        // Hide ONLY when the user navigates to a different settings category: a click inside the
+        // card but in the left sidebar column (left of our panel). A click in the content area, in
+        // a thin gap from an imperfect fit, on the dimmed backdrop, or while grabbing the window
+        // edge to resize must NOT hide — closing the settings modal is detected by the runtime
+        // modal auto-detector (reassert), not guessed from the click position.
         _clickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *ev) {
             NSWindow *win = ev.window;
             if (win && win.contentView && weakSelf.shouldBeVisible && weakSelf.containerView) {
@@ -191,7 +202,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
                 NSRect panel = weakSelf.lastPanelFrame;
                 BOOL insideModal = NSPointInRect(inWin, modal);
                 BOOL sidebarClick = insideModal && inWin.x < panel.origin.x - 4.0;
-                if (!insideModal || sidebarClick) {
+                if (sidebarClick) {
                     int64_t clickAt = now_ms();
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(70 * NSEC_PER_MSEC)),
                                    dispatch_get_main_queue(), ^{
@@ -238,6 +249,43 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     if (!self.shouldBeVisible || !self.containerView) return;
     NSWindow *win = [NSApp keyWindow] ?: [NSApp mainWindow] ?: self.attachedWindow;
     if (!win || !win.contentView) return;
+
+    // Re-measure Discord's settings modal (throttled). This both keeps the fit exact on any
+    // window size / resolution AND tells us when the modal has closed (click on backdrop / X),
+    // which is the only reliable way to know we should disappear.
+    int64_t now = now_ms();
+
+    // Track live-resize: while the window size keeps changing, GPUI re-lays-out the modal and a
+    // frame can momentarily look modal-less — never treat that as a settings-close.
+    NSSize sz = win.contentView.bounds.size;
+    if (fabs(sz.width - self.lastWinW) > 0.5 || fabs(sz.height - self.lastWinH) > 0.5) {
+        self.lastWinW = sz.width;
+        self.lastWinH = sz.height;
+        self.lastSizeChangeMs = now;
+        self.modalGoneCount = 0;
+    }
+    BOOL resizing = (now - self.lastSizeChangeMs) < 400;
+
+    if (now - self.lastDetectMs > 100) {
+        self.lastDetectMs = now;
+        int status = [self detectModalForWindow:win];
+        if (status == 0 && !resizing) {
+            // A genuine "no modal" while the window is NOT being resized -> settings were closed.
+            // Debounce a couple of frames so a rare non-resize flicker can't kill the panel.
+            self.modalGoneCount++;
+            if (self.modalGoneCount >= 3) {
+                g_active_voxcord_tab = 0;
+                [self hidePanel];
+                return;
+            }
+        } else if (status != 0) {
+            self.modalGoneCount = 0;
+        }
+        // While resizing (or a brief transient) we keep the panel: fall through to re-attach and
+        // refit. On status 1 the fit is exact; on status 0 updateFrame uses the static model so
+        // the panel still tracks the resizing window instead of vanishing.
+    }
+
     NSView *content = win.contentView;
     // Re-attach only when orphaned (resize/focus rebuilt the view tree) or no longer on top.
     if (self.containerView.superview != content || content.subviews.lastObject != self.containerView) {
@@ -247,6 +295,142 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     }
     self.containerView.hidden = NO;
     [self updateFrame];
+}
+
+// Auto-detects Discord's centered settings MODAL card by capturing our OWN window and locating
+// the bright card against the dimmed backdrop — so the panel fits ANY window size / resolution
+// with zero hard-coded geometry (this is a public project; every user's screen differs).
+// Capturing one's own window needs no Screen Recording permission. On success it fills
+// detectedModalRect (content-view, bottom-left coords). Returns:
+//   1  = modal present, rect valid
+//   0  = no modal (settings closed) -> caller should hide
+//  -1  = capture unavailable -> caller keeps last rect / static fallback
+- (int)detectModalForWindow:(NSWindow *)win {
+    if (!win || !win.contentView) return -1;
+    CGFloat winW = win.contentView.bounds.size.width;
+    CGFloat winH = win.contentView.bounds.size.height;
+    if (winW < 120.0 || winH < 120.0) return -1;
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CGImageRef img = CGWindowListCreateImage(
+        CGRectNull, kCGWindowListOptionIncludingWindow, (CGWindowID)win.windowNumber,
+        kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
+#pragma clang diagnostic pop
+    if (!img) {
+        if (!self.loggedCaptureState) {
+            self.loggedCaptureState = YES;
+            voxcord_log("modal-detect: own-window capture returned NULL — falling back to static model");
+        }
+        return -1;
+    }
+    if (!self.loggedCaptureState) {
+        self.loggedCaptureState = YES;
+        voxcord_log("modal-detect: own-window capture OK (no Screen Recording permission needed)");
+    }
+
+    size_t iw = CGImageGetWidth(img), ih = CGImageGetHeight(img);
+    if (iw < 100 || ih < 100) { CGImageRelease(img); return -1; }
+
+    int dw = 480;
+    int dh = (int)((double)ih * (double)dw / (double)iw);
+    if (dh < 80) { CGImageRelease(img); return -1; }
+
+    uint8_t *buf = (uint8_t *)calloc((size_t)dw * (size_t)dh * 4, 1);
+    if (!buf) { CGImageRelease(img); return -1; }
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGContextRef bctx = CGBitmapContextCreate(buf, dw, dh, 8, dw * 4, colorSpace,
+                                              (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(colorSpace);
+    if (!bctx) { free(buf); CGImageRelease(img); return -1; }
+    CGContextTranslateCTM(bctx, 0, dh); // flip so buf row 0 == TOP of the window
+    CGContextScaleCTM(bctx, 1.0, -1.0);
+    CGContextDrawImage(bctx, CGRectMake(0, 0, dw, dh), img);
+    CGContextRelease(bctx);
+    CGImageRelease(img);
+
+#define VOXBR(px, py) ((((int)buf[((((py) * dw) + (px)) * 4)] + \
+                         (int)buf[((((py) * dw) + (px)) * 4) + 1] + \
+                         (int)buf[((((py) * dw) + (px)) * 4) + 2])) / 3)
+
+    int my = dh / 2;
+    int cardBr = VOXBR(dw / 2, my);
+
+    // Widest contiguous "card-bright" run on the middle row. The dimmed backdrop (the overlay
+    // Discord paints around the modal) sits well below card brightness.
+    int dimThr = cardBr * 55 / 100;
+    if (dimThr < 10) dimThr = 10;
+    int bestL = -1, bestR = -1, runStart = -1;
+    for (int x = 0; x < dw; x++) {
+        int b = VOXBR(x, my);
+        if (b > dimThr) {
+            if (runStart < 0) runStart = x;
+        } else {
+            if (runStart >= 0 && (x - 1 - runStart) > (bestR - bestL)) { bestL = runStart; bestR = x - 1; }
+            runStart = -1;
+        }
+    }
+    if (runStart >= 0 && (dw - 1 - runStart) > (bestR - bestL)) { bestL = runStart; bestR = dw - 1; }
+
+    int runW = (bestL >= 0) ? (bestR - bestL + 1) : 0;
+    // Darkest point in each side margin = the dim backdrop, if any. Scanning the whole strip (not
+    // one fixed offset) stays robust however THIN the margin is: on narrow windows the modal nearly
+    // fills the width but still has a thin dim ring, which a fixed-offset probe would miss.
+    int leftMarginBr = 255, rightMarginBr = 255;
+    for (int x = 1; x < bestL && x < dw; x++) { int b = VOXBR(x, my); if (b < leftMarginBr) leftMarginBr = b; }
+    for (int x = bestR + 1; x < dw - 1; x++) { int b = VOXBR(x, my); if (b < rightMarginBr) rightMarginBr = b; }
+
+    // A settings modal is present iff the bright card does NOT reach either window edge (a dim
+    // backdrop ring surrounds it) AND those margins are clearly dimmer than the card. When settings
+    // are closed, normal Discord content runs to the window edge, so the edge-clear test fails; our
+    // own floating panel also fails it on the right (normal, non-dim Discord beside it).
+    int edgeTol = 3;
+    BOOL leftClear = bestL >= edgeTol;
+    BOOL rightClear = bestR <= dw - 1 - edgeTol;
+    BOOL leftDim = leftClear && (leftMarginBr < cardBr * 62 / 100);
+    BOOL rightDim = rightClear && (rightMarginBr < cardBr * 62 / 100);
+    BOOL widthOK = runW > (dw * 25 / 100) && runW < (dw * 99 / 100);
+    BOOL isModal = leftDim && rightDim && widthOK && cardBr > 18;
+
+    static int64_t s_lastLogMs = 0;
+    int64_t tnow = now_ms();
+    if (isModal != self.detectedModalValid || tnow - s_lastLogMs > 1500) {
+        s_lastLogMs = tnow;
+        char logbuf[240];
+        snprintf(logbuf, sizeof(logbuf),
+                 "modal-detect: iw=%zu ih=%zu card=%d thr=%d run=[%d,%d] w=%d lMargin=%d rMargin=%d -> modal=%d",
+                 iw, ih, cardBr, dimThr, bestL, bestR, runW, leftMarginBr, rightMarginBr, (int)isModal);
+        voxcord_log(logbuf);
+    }
+
+    if (!isModal) { free(buf); self.detectedModalValid = NO; return 0; }
+
+    // Vertical span: scan a column just inside the card's left (in the sidebar, never covered by
+    // our content panel) for the top/bottom card edges.
+    int sx = bestL + (dw * 3 / 100); if (sx >= dw) sx = dw - 1;
+    int ct = -1, cb = -1;
+    for (int y = 0; y < dh; y++) { if (VOXBR(sx, y) > dimThr) { ct = y; break; } }
+    for (int y = dh - 1; y >= 0; y--) { if (VOXBR(sx, y) > dimThr) { cb = y; break; } }
+    free(buf);
+    if (ct < 0 || cb < 0 || (cb - ct) < (dh * 25 / 100)) { self.detectedModalValid = NO; return 0; }
+
+#undef VOXBR
+
+    // Map downsampled px -> content-view points (bottom-left origin). The card is horizontally
+    // centered, so the right edge mirrors the reliably-measured (uncovered) left edge.
+    double sX = winW / (double)dw;
+    double sY = winH / (double)dh;
+    CGFloat cardLeftP = (CGFloat)(bestL * sX);
+    CGFloat cardRightP = winW - cardLeftP;
+    CGFloat cardTopFromTop = (CGFloat)(ct * sY);
+    CGFloat cardBotFromTop = (CGFloat)((cb + 1) * sY);
+    CGFloat yBottom = winH - cardBotFromTop;
+    CGFloat h = cardBotFromTop - cardTopFromTop;
+    if ((cardRightP - cardLeftP) < 320.0 || h < 240.0) { self.detectedModalValid = NO; return 0; }
+
+    self.detectedModalRect = NSMakeRect(cardLeftP, yBottom, cardRightP - cardLeftP, h);
+    self.detectedModalValid = YES;
+    return 1;
 }
 
 - (NSString *)tabNameForId:(int)tab {
@@ -294,23 +478,33 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     CGFloat winW = bounds.size.width;
     CGFloat winH = bounds.size.height;
 
-    // Horizontal: card is VOX_CARD_W wide, centered; shrinks (keeping >= VOX_CARD_H_MARGIN each
-    // side) on narrow windows. The sidebar column scales with the card when it shrinks.
-    CGFloat cardW = MIN(VOX_CARD_W, winW - 2.0 * VOX_CARD_H_MARGIN);
-    if (cardW < 400.0) cardW = MAX(400.0, winW - 16.0);
-    CGFloat cardLeft = (winW - cardW) / 2.0;
-    CGFloat cardRight = cardLeft + cardW;
+    CGFloat cardLeft, cardRight, yBottom, cardH;
+    if (self.detectedModalValid) {
+        // Measured at runtime from the real modal — exact on any size / resolution.
+        NSRect c = self.detectedModalRect;
+        cardLeft = c.origin.x;
+        cardRight = NSMaxX(c);
+        yBottom = c.origin.y;
+        cardH = c.size.height;
+    } else {
+        // Fallback static model (only if own-window capture is unavailable). Card is VOX_CARD_W
+        // wide and centered, shrinking on narrow windows; vertical margin scales with height.
+        CGFloat cardW = MIN(VOX_CARD_W, winW - 2.0 * VOX_CARD_H_MARGIN);
+        if (cardW < 400.0) cardW = MAX(400.0, winW - 16.0);
+        cardLeft = (winW - cardW) / 2.0;
+        cardRight = cardLeft + cardW;
+        CGFloat vMargin = VOX_CARD_VMARGIN_SLOPE * winH - VOX_CARD_VMARGIN_BASE;
+        if (vMargin < 12.0) vMargin = 12.0;
+        if (vMargin > 110.0) vMargin = 110.0;
+        yBottom = vMargin;
+        cardH = winH - 2.0 * vMargin;
+    }
+
+    // The panel fills the card's CONTENT area (right of Discord's settings sidebar column).
+    CGFloat cardW = cardRight - cardLeft;
     CGFloat sidebarW = (cardW < VOX_CARD_W) ? VOX_CARD_SIDEBAR_W * (cardW / VOX_CARD_W)
                                             : VOX_CARD_SIDEBAR_W;
     CGFloat leftX = cardLeft + sidebarW;
-
-    // Vertical: symmetric margin that scales with window height (measured), so the card is
-    // vertically centered and fills proportionally.
-    CGFloat vMargin = VOX_CARD_VMARGIN_SLOPE * winH - VOX_CARD_VMARGIN_BASE;
-    if (vMargin < 12.0) vMargin = 12.0;
-    if (vMargin > 110.0) vMargin = 110.0;
-    CGFloat cardH = winH - 2.0 * vMargin;
-    CGFloat yBottom = vMargin; // bottom-origin (symmetric)
 
     CGFloat x = leftX;
     CGFloat y = yBottom;
@@ -319,7 +513,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 
     NSRect target = NSMakeRect(x, y, w, h);
     self.lastPanelFrame = target;
-    self.lastModalFrame = NSMakeRect(cardLeft, yBottom, cardRight - cardLeft, cardH);
+    self.lastModalFrame = NSMakeRect(cardLeft, yBottom, cardW, cardH);
     if (!NSEqualRects(self.containerView.frame, target)) {
         self.containerView.frame = target;
     }
@@ -338,6 +532,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     if (!win) return;
 
     self.shouldBeVisible = YES;
+    self.modalGoneCount = 0;
     [self ensureViewsAttachedToWindow:win];
     self.containerView.hidden = NO;
 

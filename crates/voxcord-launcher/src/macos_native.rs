@@ -324,8 +324,14 @@ pub fn build_and_sign_settings_dylib(dst_dylib: &Path) -> Result<()> {
             "-shared",
             "-O2",
             "-fobjc-arc",
+            // Deploy back to 12.0 so CGWindowListCreateImage (used for permission-free own-window
+            // modal auto-detection) stays source-available: it is merely deprecated below 15.0,
+            // but obsoleted (a hard compile error) at the host's newer deployment target.
+            "-mmacosx-version-min=12.0",
             "-framework",
             "Cocoa",
+            "-framework",
+            "CoreGraphics",
             "-framework",
             "WebKit",
             "-install_name",

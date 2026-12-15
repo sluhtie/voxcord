@@ -205,7 +205,8 @@ Full experimental instructions live in [recon/phase-0-runbook.md](recon/phase-0-
 ### Phase 3: Native UI Integration
 - [x] Dedicated **VOXCORD** section (`Voxcord`, `Plugins`, `Themes`) injected into Discord Phoenix's User Settings sidebar above `Log Out` (hooked `Vec<SidebarListEntry>::push`, dynamically resolved).
 - [x] Embedded Voxcord settings pages via a `WKWebView` panel seated flush inside Discord's settings content area (isolated APFS clone only). **`main` approach** — pages are designed as HTML for full control.
-- [ ] Refine the embedded panel: exact fit to the content area across window sizes, and polished page designs (plugins, themes, settings).
+- [x] **Runtime modal auto-detection:** the panel captures its own Discord window (via `CGWindowListCreateImage` — no Screen Recording permission needed) and locates the settings card by its dimmed backdrop, so it fits the content area **exactly on any window size / resolution**, tracks live window resizing (suppressing false-close during the transient GPUI re-layout), and hides only on a real modal close (backdrop/ESC/navigation). No hard-coded, per-screen geometry.
+- [ ] Polish the embedded page designs (plugins, themes, settings) to read fully Discord-native.
 - [ ] Declarative plugin UI API: context menu items, chat bar buttons, custom badges.
 - [ ] (Research, `native-settings` branch) fully GPUI-native content: Discord renders the Voxcord pages itself, with click-to-toggle plugins and click-to-apply themes. Parked due to update fragility.
 
