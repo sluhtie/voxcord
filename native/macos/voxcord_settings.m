@@ -150,9 +150,10 @@ static void shared_string_to_c(const uint8_t *ss, char *out, size_t cap) {
 // that by refreshing the window (and defers the work to its own executor), which re-renders
 // the cached settings content view so the page-selector override takes effect.
 // Strategy is selectable via VOXCORD_REDRAW_MODE so several can be tried without rebuilding:
-//   backing    - tell the GPUI view its backing properties changed (resize → full refresh)
-//   appearance - tell the GPUI view its effective appearance changed (→ full refresh)
-//   keytoggle  - really move key focus to a hidden helper window and back (what a screenshot did)
+//   keytoggle  - (default) really move key focus to a hidden helper window and back; this is
+//                what a screenshot did and is the only strategy verified live to redraw
+//   backing    - backing-properties change (tested: contentView is a plain NSView → no effect)
+//   appearance - effective-appearance change (untested; same contentView caveat)
 //   key        - re-send windowDidBecomeKey: (tested: no effect)
 static NSWindow *g_focus_helper = nil;
 
@@ -182,7 +183,7 @@ static void voxcord_request_full_redraw(void) {
     }
 
     const char *mode = getenv("VOXCORD_REDRAW_MODE");
-    if (!mode || !mode[0]) mode = "backing";
+    if (!mode || !mode[0]) mode = "keytoggle";
     NSView *view = win.contentView;
 
     if (strcmp(mode, "backing") == 0) {

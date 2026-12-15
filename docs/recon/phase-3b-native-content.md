@@ -176,3 +176,34 @@ as a fallback when the native hook is unavailable.
   layouts. Dynamic resolution + prologue/signature checks keep it fail-safe (cleanly
   no-op → fall back to the overlay rather than crash).
 - Isolated APFS clone only; the original signed Discord is never touched.
+
+## Redraw + navigation solved (automated live tests, 2026-12-15)
+
+Testing is now automated (screenshots via `screencapture -l`, clicks/scrolls via CGEvent from a
+small Swift helper; T3 Code has Screen Recording + Accessibility). GPUI ignores plain wheel
+events here; trackpad-style continuous scroll events with phases work.
+
+- **Content redraw:** after a Voxcord click Discord only re-renders views that notify
+  themselves; the cached settings content view does not. A real key-window round-trip makes
+  GPUI refresh the whole window. Strategy `keytoggle` (default, `VOXCORD_REDRAW_MODE`): order a
+  hidden 1x1 helper window front + key, then after 40 ms make Discord's window key again.
+  Verified: clicking Plugins/Themes shows the native Voxcord page immediately.
+  `key` (re-sending `windowDidBecomeKey:`) and `backing` (contentView is a plain `NSView`, not
+  the GPUI view) had no effect.
+- **Leaving Voxcord:** the mouse-down/ESC monitor clears the active tab; clicking a real
+  category renders it normally. Verified Plugins → Developer → Themes → Developer.
+- **Keychain prompt:** the clone (and dylib) is now signed with a stable Apple Development
+  identity, so a single "Always Allow" survives rebuilds. Verified: rebuild + relaunch without a
+  prompt.
+
+### Sidebar entry variants (from diagnostics)
+`tag 0` row, `tag 2` category heading, `tag 3` top/other heading, `tag 7` separator,
+`tag 5` **the selected row incl. its sub-navigation** (e.g. `us-Account` with Account Info …).
+The selected page is therefore a different variant, which is why clearing `+0xa2` on rows did not
+remove its highlight.
+
+### Remaining polish
+- The content header shows the previously selected page's title (e.g. "Developer"), and that
+  page's sidebar row stays highlighted (double highlight). Both come from Discord's own
+  selection state staying on the real page.
+- The page body is still only the patched placeholder text; next is real native content.
