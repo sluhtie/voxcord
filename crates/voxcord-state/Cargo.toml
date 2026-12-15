@@ -1,0 +1,18 @@
+[package]
+name = "voxcord-state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Protocol-driven in-memory LRU and SQLite state mirror for Discord Phoenix"
+
+[lints]
+workspace = true
+
+[dependencies]
+lru.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

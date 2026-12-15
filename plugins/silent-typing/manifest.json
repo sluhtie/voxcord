@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "dev.voxcord.silent-typing",
+  "name": "SilentTyping",
+  "version": "0.1.0",
+  "description": "Prevents Discord from sending outgoing typing indicators to channels.",
+  "authors": [{ "name": "Voxcord Team", "url": "https://github.com/sluhtie/voxcord" }],
+  "license": "GPL-3.0",
+  "minVoxcordVersion": "0.1.0",
+  "entry": "index.js",
+  "capabilities": [
+    "http:intercept"
+  ],
+  "allowedExternalHosts": []
+}

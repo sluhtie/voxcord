@@ -8,10 +8,10 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-6366F1?style=for-the-badge" alt="License: GPL-3.0"></a>
+  <a href="https://github.com/sluhtie/voxcord/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/sluhtie/voxcord/ci.yml?branch=main&style=for-the-badge&label=Rust%20CI" alt="Rust CI"></a>
   <a href="https://github.com/sluhtie/voxcord/actions/workflows/docs-check.yml"><img src="https://img.shields.io/github/actions/workflow/status/sluhtie/voxcord/docs-check.yml?branch=main&style=for-the-badge&label=Docs%20%26%20Hygiene" alt="Docs & Hygiene CI"></a>
-  <img src="https://img.shields.io/badge/Status-Phase%200%20%E2%80%94%20Architecture%20%26%20Recon-FF6B4A?style=for-the-badge" alt="Status: Phase 0">
+  <img src="https://img.shields.io/badge/Status-Phase%201%20%E2%80%94%20MVP%20In%20Progress-10B981?style=for-the-badge" alt="Status: Phase 1 MVP">
   <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows-1E293B?style=for-the-badge" alt="Platforms: macOS | Windows">
-  <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20TypeScript-0F172A?style=for-the-badge" alt="Built with Rust + TypeScript">
 </p>
 
 <p>
@@ -20,11 +20,11 @@
 </p>
 
 <p>
+  <a href="#quick-start"><strong>Quick Start</strong></a> ·
   <a href="docs/PLAN.md"><strong>Master Plan</strong></a> ·
   <a href="docs/architecture/overview.md"><strong>Architecture</strong></a> ·
   <a href="docs/specs/plugin-api.md"><strong>Plugin API</strong></a> ·
-  <a href="docs/specs/theme-format.md"><strong>Theme Format</strong></a> ·
-  <a href="docs/recon/phase-0-runbook.md"><strong>Phase 0 Runbook</strong></a>
+  <a href="docs/recon/phase-0-results.md"><strong>Phase 0 Results</strong></a>
 </p>
 
 </div>
@@ -46,14 +46,34 @@ With **Discord Phoenix**, Discord is replacing Electron, the Chromium DOM, CSS, 
 
 ---
 
+## Quick Start
+
+Voxcord's **Layer 1 Proxy & Plugin Runtime** launches the **unmodified, officially signed** Discord Phoenix client via `--proxy-server` on both **macOS ARM64** and **Windows x64** — preserving OS credential stores, DAVE E2EE, Krisp noise suppression, and Discord's `exediff` updater.
+
+```bash
+# 1. Run the full offline test suite (unit + mock Discord E2E tests — no Discord account needed)
+cargo test --workspace
+
+# 2. Inspect your local Discord Phoenix installation and built-in plugins
+cargo run --bin voxcord -- doctor
+
+# 3. Generate your unique per-machine local CA and view per-user trust instructions
+cargo run --bin voxcord -- ca init
+
+# 4. Start Voxcord (NoTrack + voxcord-state + QuickJS plugins) and launch Discord Phoenix
+cargo run --bin voxcord -- run
+```
+
+---
+
 ## Architecture at a Glance
 
-| Layer | Crates | Responsibilities | Update Resilience |
+| Layer | Crates | Status | Responsibilities |
 |---|---|---|---|
-| **0 · Loader & Safe Mode** | `voxcord-installer`, `voxcord-loader` | Windows DLL proxy, macOS proxy/APFS clone, multi-channel discovery, `exediff` safety, Safe Mode | Medium |
-| **1 · Network & State** | `voxcord-net`, `voxcord-state` | REST/Gateway pipeline, `NoTrack` & Sentry blocker, LRU/SQLite state mirror | **High** |
-| **2 · Native Hooks & Themes** | `voxcord-core`, `voxcord-theme` | Ed25519-signed offsets, Rust-ABI-safe data/vtable hooks, Mana theme engine | Low *(graceful fallback)* |
-| **3 · Plugin Runtime & UI** | `voxcord-js`, `voxcord-ui`, `@voxcord/types` | QuickJS worker, capabilities, token redaction, GPUI companion window over authenticated IPC | **High** |
+| **0 · Launcher** | [`voxcord-launcher`](crates/voxcord-launcher) | **Implemented (CLI)** | Multi-channel Phoenix discovery (macOS & Windows), per-machine CA setup, zero-patch `--proxy-server` launch |
+| **1 · Network & State** | [`voxcord-net`](crates/voxcord-net), [`voxcord-state`](crates/voxcord-state) | **Implemented** | Local TLS proxy (`127.0.0.1`), `NoTrack` (`/science`, `/metrics/v2`, Sentry, Cloudflare K2), `zstd-stream`/`zlib-stream` + JSON/ETF codecs, LRU/SQLite state mirror |
+| **2 · Native Hooks & Themes** | `voxcord-theme`, [`tools/sigscan`](tools/sigscan/macho_sigscan.py) | **Phase 2 (Next)** | Writable `__DATA` Mana token table data patch (`4 × 752` RGBA tokens), TOML themes & CSS importer |
+| **3 · Plugin Runtime & Tests** | [`voxcord-js`](crates/voxcord-js), [`voxcord-mock-discord`](crates/voxcord-mock-discord), [`sdk/types`](sdk/types/index.d.ts), [`plugins/`](plugins) | **Implemented** | Sandboxed QuickJS worker (`32 MiB` heap, `25 ms` watchdog, circuit breaker, capability checks, `eval` disabled), built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`), offline E2E harness |
 
 ---
 
@@ -76,18 +96,23 @@ Voxcord follows a **docs-first workflow** — architecture, threat modeling, and
 - **[docs/specs/theme-format.md](docs/specs/theme-format.md)** — TOML theme schema, Mana token catalog, CSS variable importer, and live reload.
 - **[docs/specs/security-and-testing.md](docs/specs/security-and-testing.md)** — Threat model, token/PII redaction, Ed25519 verification, and `voxcord-mock-discord` test harness.
 
-### Reverse Engineering & Phase 0
-- **[docs/recon/phoenix-2.0.101321.md](docs/recon/phoenix-2.0.101321.md)** — Technical recon report of macOS reference build `phoenix-2.0.101321`.
-- **[docs/recon/phase-0-runbook.md](docs/recon/phase-0-runbook.md)** — Step-by-step experimental runbook and go/no-go criteria (`Exp 0.1`–`Exp 0.5`).
+### Reverse Engineering & Phase 0 Results
+- **[docs/recon/phase-0-results.md](docs/recon/phase-0-results.md)** — Final Phase 0 Go/No-Go Summary locking the cross-platform architecture.
+- **[docs/recon/phoenix-2.0.101321.md](docs/recon/phoenix-2.0.101321.md)** — Technical recon report of reference build `phoenix-2.0.101321`.
+- **[docs/recon/exp-0.1-results.md](docs/recon/exp-0.1-results.md)** — macOS & Windows `--proxy-server` + `rustls-platform-verifier` parity results.
+- **[docs/recon/exp-0.2-results.md](docs/recon/exp-0.2-results.md)** — macOS APFS clone + `LC_LOAD_DYLIB` + Keychain/Krisp findings.
+- **[docs/recon/exp-0.4-results.md](docs/recon/exp-0.4-results.md)** — Mana writable `__DATA` theme table (`4 × 752` `u32` RGBA) & Mach-O `sigscan` prototype.
+- **[docs/recon/exp-0.5-results.md](docs/recon/exp-0.5-results.md)** — Canonical `NoTrack` telemetry blocklist & `exediff` updater audit (macOS & Windows).
+- **[docs/recon/phase-0-runbook.md](docs/recon/phase-0-runbook.md)** — Step-by-step experimental runbook (`Exp 0.1`–`Exp 0.5`).
 
 ---
 
 ## Roadmap
 
-- [x] **Phase 0a — Architecture & Specs:** Complete modular documentation, threat model, plugin & theme specs, repository setup.
-- [ ] **Phase 0b — Feasibility Experiments (`Exp 0.1`–`0.5`):** `LIBDISCORD_*` proxy test, macOS resign/keychain test, Windows DLL proxy PoC, Mana token disassembly.
-- [ ] **Phase 1 — MVP:** Cargo workspace, loader & Safe Mode (macOS + Windows), Layer 1 + `voxcord-state`, QuickJS runtime, GPUI companion UI, first 5 built-in plugins (`NoTrack`, `MessageLogger`, `SilentTyping`, `Experiments`, `ClientThemeUnlock`).
-- [ ] **Phase 2 — Theme Engine:** Mana token hooks, TOML themes, Vencord/BD CSS importer, live reload, and token inspector.
+- [x] **Phase 0 — Architecture, Recon & Feasibility (`Exp 0.1`–`0.5`):** Modular docs, cross-platform `--proxy-server` parity (macOS + Windows), macOS APFS clone PoC, Mana writable table layout & `sigscan`, canonical `NoTrack` telemetry audit.
+- [x] **Phase 1a — Core Rust Workspace & Plugin Runtime:** `voxcord-state` (LRU + SQLite), `voxcord-net` (TLS proxy, `NoTrack`, `zstd`/`zlib`, JSON/ETF), `voxcord-js` (sandboxed QuickJS worker, capabilities, 25 ms watchdog, circuit breaker), `voxcord-launcher` CLI, `voxcord-mock-discord` E2E suite, built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`), cross-platform Rust CI.
+- [ ] **Phase 1b — Companion Settings UI & Persistence:** GPUI companion window (`voxcord-ui`) over authenticated local IPC, plugin settings persistence (`config.toml`), live metrics & plugin toggle dashboard.
+- [ ] **Phase 2 — Theme Engine:** TOML theme parser (`voxcord-theme`), Vencord/BetterDiscord CSS variable importer, live reload, and macOS APFS-clone writable `__DATA` Mana palette patching.
 - [ ] **Phase 3 — Native UI Integration:** Native settings tab inside Phoenix, context menu, chat bar, and badge slots.
 - [ ] **Phase 4 — Automation & Ecosystem:** Automated Ed25519 offset CI, cross-platform installer, and community registry.
 

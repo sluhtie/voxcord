@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "dev.voxcord.local-nicknames",
+  "name": "LocalNicknames",
+  "version": "0.1.0",
+  "description": "Applies custom local display nicknames to selected user IDs in incoming messages.",
+  "authors": [{ "name": "Voxcord Team", "url": "https://github.com/sluhtie/voxcord" }],
+  "license": "GPL-3.0",
+  "minVoxcordVersion": "0.1.0",
+  "entry": "index.js",
+  "capabilities": [
+    "gateway:read",
+    "gateway:modify"
+  ],
+  "allowedExternalHosts": []
+}

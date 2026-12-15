@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/voxcord-state",
+    "crates/voxcord-net",
+    "crates/voxcord-js",
+    "crates/voxcord-launcher",
+    "crates/voxcord-mock-discord",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/sluhtie/voxcord"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+anyhow = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+directories = "5"
+flate2 = "1"
+futures-util = "0.3"
+http = "1"
+httparse = "1"
+lru = "0.12"
+rcgen = { version = "0.13", features = ["ring", "pem", "x509-parser"] }
+rquickjs = "0.9"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+time = "0.3"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+webpki-roots = "0.26"
+zstd = "0.13"
+
+voxcord-state = { path = "crates/voxcord-state" }
+voxcord-net = { path = "crates/voxcord-net" }
+voxcord-js = { path = "crates/voxcord-js" }
