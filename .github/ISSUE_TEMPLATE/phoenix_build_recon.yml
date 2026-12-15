@@ -1,16 +1,16 @@
-name: Phoenix Build Recon (Phase 0 / Offset-Analyse)
-description: Technische Beobachtungen zu einem Discord-Phoenix-Build teilen (ohne Binaries!)
+name: Phoenix Build Recon (Phase 0 / Offset Analysis)
+description: Share technical observations for a Discord Phoenix build (no binaries!)
 title: "[Recon]: Phoenix "
 labels: ["recon"]
 body:
   - type: markdown
     attributes:
       value: |
-        **Wichtig:** Niemals Discord-Binaries, Assets oder urheberrechtlich geschützten Code anhängen — nur Metadaten, eigene Testergebnisse und abstrahierte Beobachtungen.
+        **Important:** Never attach Discord binaries, assets, or copyrighted code — only metadata, your own test results, and abstracted observations.
   - type: dropdown
     id: platform
     attributes:
-      label: Plattform
+      label: Platform
       options:
         - macOS (ARM64)
         - Windows (x64)
@@ -20,19 +20,19 @@ body:
   - type: input
     id: build
     attributes:
-      label: Phoenix Build-Version & Kanal
-      placeholder: "z. B. 2.0.101321 (Stable)"
+      label: Phoenix Build Version & Channel
+      placeholder: "e.g. 2.0.101321 (Stable)"
     validations:
       required: true
   - type: input
     id: experiment
     attributes:
-      label: Zugehöriges Phase-0-Experiment
-      placeholder: "z. B. Exp 0.1 / Exp 0.2 / Exp 0.3 / Exp 0.4 / Exp 0.5"
+      label: Related Phase 0 Experiment
+      placeholder: "e.g. Exp 0.1 / Exp 0.2 / Exp 0.3 / Exp 0.4 / Exp 0.5"
   - type: textarea
     id: findings
     attributes:
-      label: Befunde & Testergebnisse
-      placeholder: Was wurde getestet und was war das exakte Ergebnis?
+      label: Findings & Test Results
+      placeholder: What did you test and what was the exact outcome?
     validations:
       required: true

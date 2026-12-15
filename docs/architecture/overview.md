@@ -1,40 +1,40 @@
-# Architektur-Übersicht
+# Architecture Overview
 
-Dieses Dokument beschreibt das Zusammenspiel aller vier Voxcord-Schichten, die Prozess- und Thread-Grenzen, das lokale IPC-Protokoll sowie das Dateisystem-Layout für macOS, Windows und Linux.
-
----
-
-## 1. Designprinzipien
-
-1. **Entkopplung von Discord-Builds:** Alles, was am Discord-Protokoll oder an Voxcords eigener Plugin-API hängt (Schicht 1 & 3), darf niemals direkt von Binary-Offsets abhängen.
-2. **Graceful Degradation vor Absturz:** Wenn ein neuer Phoenix-Build erscheint und eine Signatur aus Schicht 2 nicht passt, schaltet Voxcord genau diesen Hook ab — Discord startet normal weiter und Schicht 1 + 3 laufen weiter.
-3. **Zero-Telemetry-Leakage:** Keine durch Voxcord erzeugten Crashes, Panics oder ungewöhnlichen Events dürfen jemals an Discords `/science`-, Sentry- oder `errmon`-Endpunkte gelangen.
-4. **Least Privilege für Plugins:** Kein Plugin darf jemals Zugriff auf den Discord-Auth-Token, das Dateisystem außerhalb seines Storage-Scopes oder beliebige Prozesse bekommen.
-5. **Plattformparität (macOS & Windows parallel):** Kernlogik (`voxcord-core`, `voxcord-net`, `voxcord-state`, `voxcord-theme`, `voxcord-js`, `voxcord-ui`) ist plattformunabhängig in Rust; nur `voxcord-loader`, Teile von `voxcord-installer` und das Hook-Backend sind plattformspezifisch.
+This document describes how Voxcord's four layers interact, its process and thread boundaries, the local IPC protocol, and the cross-platform filesystem layout for macOS, Windows, and Linux.
 
 ---
 
-## 2. Prozess- & Thread-Topologie
+## 1. Design Principles
 
-Je nach Ergebnis aus Phase 0 (Proxy-Modus vs. In-Process-Modus) ergeben sich zwei Betriebsarten, die dieselbe Plugin- und UI-API teilen:
+1. **Decoupling from Discord Builds:** Everything bound to Discord's wire protocol or Voxcord's own plugin API (Layers 1 & 3) must never depend directly on binary offsets.
+2. **Graceful Degradation Over Crashes:** When a new Phoenix build ships and a Layer 2 signature fails verification, Voxcord disables only that specific hook — Discord still launches normally, and Layers 1 & 3 continue working.
+3. **Zero Telemetry Leakage:** Crashes, panics, or anomalous events caused by Voxcord must never reach Discord's `/science`, Sentry, or `errmon` endpoints.
+4. **Least Privilege for Plugins:** No plugin may ever access the user's Discord auth token, arbitrary filesystem paths outside its scoped storage, or host processes.
+5. **Platform Parity (macOS & Windows in Parallel):** All core crates (`voxcord-core`, `voxcord-net`, `voxcord-state`, `voxcord-theme`, `voxcord-js`, `voxcord-ui`) are platform-agnostic Rust; only `voxcord-loader`, parts of `voxcord-installer`, and the hook backend contain OS-specific code.
+
+---
+
+## 2. Process & Thread Topology
+
+Depending on Phase 0 outcomes (proxy mode vs. in-process mode), Voxcord supports two runtime topologies behind the exact same plugin and UI APIs:
 
 ```mermaid
 flowchart LR
-    subgraph DiscordProc["Prozess: Discord Phoenix"]
+    subgraph DiscordProc["Process: Discord Phoenix"]
         PhoenixMain["Phoenix Main / GPUI Render Thread"]
         PhoenixNet["libdiscord Tokio Runtime (REST / Gateway)"]
-        Loader["voxcord-loader (Schicht 0)"]
-        HookCore["voxcord-core (Schicht 2: Hooks & Mana-Themes)"]
+        Loader["voxcord-loader (Layer 0)"]
+        HookCore["voxcord-core (Layer 2: Hooks & Mana Themes)"]
         IPCServer["IPC Server (Unix Socket / Named Pipe)"]
         JSWorker["voxcord-js Worker Thread (QuickJS)"]
         StateMirror["voxcord-state (LRU + SQLite)"]
     end
 
-    subgraph ProxyProc["Optional separater Prozess: voxcord-net (Proxy-Modus)"]
-        LocalProxy["Lokaler HTTP/WS Proxy (127.0.0.1)"]
+    subgraph ProxyProc["Optional Separate Process: voxcord-net (Proxy Mode)"]
+        LocalProxy["Local HTTP/WS Proxy (127.0.0.1)"]
     end
 
-    subgraph UIProc["Separater Prozess: voxcord-ui (Begleitfenster)"]
+    subgraph UIProc["Separate Process: voxcord-ui (Companion Window)"]
         GPUIWindow["Open-Source GPUI Settings & Log Window"]
     end
 
@@ -42,93 +42,93 @@ flowchart LR
 
     Loader --> HookCore
     HookCore <--> PhoenixMain
-    PhoenixNet <-->|LIBDISCORD_* oder In-Process Hook| LocalProxy
+    PhoenixNet <-->|LIBDISCORD_* or In-Process Hook| LocalProxy
     LocalProxy <--> DiscordAPI
     LocalProxy <--> StateMirror
     LocalProxy <-->|Bounded Channel + Timeout| JSWorker
     HookCore <--> JSWorker
-    GPUIWindow <-->|Authentifiziertes JSON-RPC 2.0| IPCServer
+    GPUIWindow <-->|Authenticated JSON-RPC 2.0| IPCServer
     IPCServer <--> HookCore
     IPCServer <--> JSWorker
 ```
 
-### Warum `voxcord-js` auf einem eigenen Thread läuft
-- Phoenix' GPUI-Render-Thread und `libdiscord`s Netzwerk-Threads dürfen **niemals** durch langsamen oder fehlerhaften Plugin-JavaScript-Code blockiert werden.
-- Synchrone Interception-Aufrufe (z. B. `gateway.intercept`) senden das Event über einen begrenzten Kanal an den `voxcord-js`-Worker mit strengem **Timeout-Budget** (Standard: `25 ms` pro Event). Läuft ein Plugin ins Timeout, wird das Event unverändert durchgereicht, das Plugin verwarnt und nach wiederholten Timeouts deaktiviert.
+### Why `voxcord-js` Runs on a Dedicated Worker Thread
+- Phoenix's GPUI render thread and `libdiscord`'s networking threads must **never** be blocked by slow or buggy plugin JavaScript.
+- Synchronous interception calls (e.g., `gateway.intercept`) dispatch events over a bounded channel to the `voxcord-js` worker with a strict **timeout budget** (default: `25 ms` per event). If a plugin exceeds the budget, the original event passes through untouched, a fault is recorded, and repeated timeouts trip a circuit breaker that pauses the plugin.
 
 ---
 
-## 3. IPC-Vertrag (`voxcord-core` ↔ `voxcord-ui`)
+## 3. IPC Contract (`voxcord-core` ↔ `voxcord-ui`)
 
-In Phase 1–2 ist die Voxcord-Einstellungsoberfläche (`voxcord-ui`) ein eigenständiger Prozess auf Basis des quelloffenen Zed-GPUI. Ab Phase 3 dient sie weiterhin als Safe-Mode- und Diagnose-Konsole.
+In Phases 1–2, Voxcord's settings interface (`voxcord-ui`) runs as a standalone process built with open-source Zed GPUI. Starting in Phase 3, it remains available as the Safe Mode and diagnostics console.
 
-### Transport & Authentifizierung
-- **macOS / Linux:** Unix Domain Socket unter `<runtime_dir>/voxcord-<channel>.sock` mit Dateirechten `0600` (nur aktueller User).
-- **Windows:** Named Pipe `\\.\pipe\voxcord-<sid>-<channel>` mit restriktiver DACL (nur aktueller User-SID).
-- **Handshake:** Beim Start generiert `voxcord-core` ein 256-Bit-Session-Token und schreibt es mit `0600`/User-ACL in `<runtime_dir>/ipc.token`. Jeder IPC-Client muss sich im ersten Frame mit diesem Token authentifizieren.
+### Transport & Authentication
+- **macOS / Linux:** Unix domain socket at `<runtime_dir>/voxcord-<channel>.sock` with file mode `0600` (owner-only).
+- **Windows:** Named pipe `\\.\pipe\voxcord-<sid>-<channel>` with a restrictive DACL allowing only the current user SID.
+- **Handshake:** On startup, `voxcord-core` generates an ephemeral 256-bit session token and writes it with `0600`/user-only ACL to `<runtime_dir>/ipc.token`. Every IPC client must authenticate with this token in its initial frame.
 
-### Protokoll (JSON-RPC 2.0 über Newline-delimited JSON)
+### Protocol (JSON-RPC 2.0 over Newline-Delimited JSON)
 - **Requests (`voxcord-ui` → `voxcord-core`):**
-  - `system.status` → Build-Version, SHA-256, Modus (`normal` | `safe-mode` | `proxy-only`), aktive Schichten, Hook-Status.
+  - `system.status` → build version, SHA-256, mode (`normal` | `safe-mode` | `proxy-only`), active layers, hook states.
   - `plugins.list` / `plugins.enable` / `plugins.disable` / `plugins.reload`
   - `plugins.getSettings` / `plugins.setSetting`
   - `themes.list` / `themes.apply` / `themes.importCss` / `themes.inspectTokens`
-  - `diagnostics.exportBundle` → erzeugt redigiertes Support-Archiv (ohne Tokens/PII).
-- **Server-Push-Notifications (`voxcord-core` → `voxcord-ui`):**
-  - `log.entry` (Live-Log-Stream)
-  - `hook.degraded` (Hook wegen Signatur-Mismatch deaktiviert)
-  - `plugin.fault` (Exception oder Timeout in einem Plugin)
+  - `diagnostics.exportBundle` → creates a redacted support archive (no tokens/PII).
+- **Server-Push Notifications (`voxcord-core` → `voxcord-ui`):**
+  - `log.entry` (live log stream)
+  - `hook.degraded` (hook disabled due to signature mismatch)
+  - `plugin.fault` (plugin exception or timeout)
 
 ---
 
-## 4. Dateisystem-Layout (Multi-Plattform & Multi-Channel)
+## 4. Filesystem Layout (Cross-Platform & Multi-Channel)
 
-Alle Nutzerdaten, Plugins, Themes und Logs liegen strikt **außerhalb** des Discord-Installationsverzeichnisses, damit Discord-Updates niemals Nutzerdaten löschen.
+All user data, plugins, themes, and logs live strictly **outside** Discord's installation directory so Discord updates never wipe user files.
 
-| Zweck | macOS | Windows | Linux |
+| Purpose | macOS | Windows | Linux |
 |---|---|---|---|
-| **Basis-Datenordner** | `~/Library/Application Support/Voxcord/` | `%APPDATA%\Voxcord\` | `${XDG_CONFIG_HOME:-~/.config}/voxcord/` |
+| **Base Data Directory** | `~/Library/Application Support/Voxcord/` | `%APPDATA%\Voxcord\` | `${XDG_CONFIG_HOME:-~/.config}/voxcord/` |
 | **Cache / Runtime** | `~/Library/Caches/Voxcord/` | `%LOCALAPPDATA%\Voxcord\` | `${XDG_CACHE_HOME:-~/.cache}/voxcord/` |
 
-### Verzeichnisstruktur innerhalb des Basis-Ordners
+### Directory Structure Inside Base Data Directory
 ```text
 Voxcord/
-├── config.toml                  # Globale Einstellungen (Channel, Safe-Mode, Update-Kanal)
+├── config.toml                  # Global settings (channel, Safe Mode, update channel)
 ├── channels/
 │   ├── stable/
-│   │   ├── state.db             # Optionaler SQLite-Cache von voxcord-state
-│   │   ├── boot.lock            # Boot-Counter für automatische Safe-Mode-Erkennung
-│   │   └── ipc.token            # Ephemeres IPC-Session-Token (0600)
+│   │   ├── state.db             # Optional SQLite cache for voxcord-state
+│   │   ├── boot.lock            # Boot counter for automatic Safe Mode detection
+│   │   └── ipc.token            # Ephemeral IPC session token (0600)
 │   ├── ptb/
 │   └── canary/
 ├── plugins/
-│   ├── installed/               # Vor-gebundelte `.vxplugin`-Archive
-│   ├── dev/                     # Lokale Userplugins (Hot-Reload)
-│   └── storage/                 # Isolierter Key-Value-Speicher pro Plugin-ID
+│   ├── installed/               # Pre-bundled `.vxplugin` archives
+│   ├── dev/                     # Local user plugins (hot reload)
+│   └── storage/                 # Isolated key-value storage per plugin ID
 ├── themes/
-│   ├── *.toml                   # Voxcord-Themes
-│   └── imported/                # Aus .theme.css konvertierte Themes
+│   ├── *.toml                   # Voxcord themes
+│   └── imported/                # Themes converted from `.theme.css`
 ├── offsets/
-│   ├── offsets.json             # Aktuelle Ed25519-signierte Offset-Datenbank
-│   └── offsets.json.sig         # Detached Ed25519-Signatur
-├── backups/                     # Original-Backups (nur falls macOS-Bundle-Mod nötig)
+│   ├── offsets.json             # Latest Ed25519-signed offset database
+│   └── offsets.json.sig         # Detached Ed25519 signature
+├── backups/                     # Original backups (only if macOS bundle cloning needs metadata)
 └── logs/
-    └── voxcord-YYYY-MM-DD.log   # Rotierte, token-redigierte Diagnose-Logs
+    └── voxcord-YYYY-MM-DD.log   # Rotated, token-redacted diagnostic logs
 ```
 
 ---
 
-## 5. Koexistenz mit Electron & Multi-Channel
+## 5. Coexistence with Electron & Multi-Channel Support
 
-Da Discord derzeit das Zurückschalten zwischen Phoenix und Electron im selben Client erlaubt und Nutzer parallel **Stable**, **PTB** und **Canary** installieren können:
-- Jeder Release-Kanal erhält eine eigene Channel-ID (`stable`, `ptb`, `canary`), eigenen IPC-Socket und eigenen State-Cache.
-- Der Installer prüft explizit, ob das Zielverzeichnis ein Phoenix-Build ist (Marker: `phoenix-<ver>` / GPUI-Binary). Electron-Builds werden von Voxcord niemals angefasst, sodass Vencord/Vesktop im Electron-Modus konfliktfrei weiterlaufen können.
+Because Discord currently allows toggling between Phoenix and Electron in settings, and users may run **Stable**, **PTB**, and **Canary** side by side:
+- Each release channel maintains an isolated channel ID (`stable`, `ptb`, `canary`), IPC socket, and state cache.
+- The installer explicitly verifies that a target directory is a Phoenix build (marker: `phoenix-<ver>` / GPUI binary). Electron builds are never touched, allowing Vencord/Vesktop to coexist cleanly when Electron is active.
 
 ---
 
-## Weiterführende Dokumente
+## Related Documents
 
-- [Schicht 0: Loader, Installer & Safe-Mode](layer-0-loader.md)
-- [Schicht 1: Netzwerk- & State-Schicht](layer-1-network-state.md)
-- [Schicht 2: Native Hooks & Theme-Engine](layer-2-hooks-themes.md)
-- [Spezifikation: Plugin-API](../specs/plugin-api.md)
+- [Layer 0: Loader, Installer & Safe Mode](layer-0-loader.md)
+- [Layer 1: Network & State Layer](layer-1-network-state.md)
+- [Layer 2: Native Hooks & Theme Engine](layer-2-hooks-themes.md)
+- [Specification: Plugin API](../specs/plugin-api.md)

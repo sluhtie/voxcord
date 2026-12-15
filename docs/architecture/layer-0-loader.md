@@ -1,63 +1,62 @@
-# Schicht 0: Loader, Installer, Updater-Koexistenz & Safe-Mode
+# Layer 0: Loader, Installer, Updater Coexistence & Safe Mode
 
 **Crates:** `voxcord-installer`, `voxcord-loader`  
-**Zielplattformen:** Windows (x64) & macOS (ARM64) parallel; Linux (x64/ARM64) architektonisch vorgesehen.
+**Target Platforms:** Windows (x64) & macOS (ARM64) in parallel; Linux (x64/ARM64) architecturally planned.
 
 ---
 
-## 1. Aufgaben von Schicht 0
+## 1. Responsibilities of Layer 0
 
-1. **Build-Erkennung:** Alle installierten Discord-Phoenix-Kanäle (`stable`, `ptb`, `canary`) finden, die exakte Build-Version und den **SHA-256-Hash** der Hauptbinary bestimmen.
-2. **Code-Einstieg / Launch:** Voxcord zuverlässig beim Start von Phoenix initialisieren — möglichst ohne Discords eigene Update-Mechanik zu beschädigen.
-3. **Updater-Koexistenz (`exediff`):** Sicherstellen, dass Discords Delta-Updater nicht durch modifizierte Binaries fehlschlägt.
-4. **Auto-Re-Patch:** Neue Phoenix-Versionen (`phoenix-<new-ver>`) automatisch erkennen und Voxcord erneut aktivieren.
-5. **Safe-Mode & Crash-Recovery:** Den Nutzer niemals aus Discord aussperren, selbst wenn ein Hook oder Plugin sofort crasht.
-
----
-
-## 2. Plattform-Strategien im Detail
-
-### 2.1 Windows (x64) — DLL-Proxying (Primärpfad)
-
-Windows ist technisch der sauberste Weg für natives Modding, weil die originale Phoenix-Executable **nicht verändert** werden muss.
-
-- **Mechanismus:**
-  - Eine dünne, in Rust geschriebene Proxy-DLL (`voxcord-loader`) wird unter dem Namen einer Systembibliothek abgelegt, die Phoenix regulär lädt (Kandidaten: `version.dll`, `dbghelp.dll` oder `winmm.dll` — genaue Import-Tabelle wird in `Exp 0.3` geprüft).
-  - Die Proxy-DLL liegt direkt neben `Discord.exe` im aktiven Phoenix-Versionsordner.
-  - Alle exportierten Funktionen der System-DLL werden via Export-Forwarding / dynamischem `LoadLibraryW` aus `%SystemRoot%\System32\<name>.dll` transparent weitergereicht.
-- **Sicheres `DllMain`-Design (Loader-Lock-Regel!):**
-  - Innerhalb von `DllMain(DLL_PROCESS_ATTACH)` darf **kein** schwerer Code laufen (kein `tokio`, kein Netzwerk, kein `LoadLibrary`, keine Mutexes auf fremde Threads — sonst droht Windows Loader-Lock-Deadlock).
-  - `DllMain` ruft lediglich `DisableThreadLibraryCalls` auf und startet (oder triggert über einen sicheren Entrypoint-Hook / Worker-Thread) die eigentliche Initialisierung von `voxcord-core` außerhalb des Loader-Locks.
-- **Vorteil gegen `exediff`:** Da `Discord.exe` Bit für Bit unverändert bleibt, funktionieren Code-Signing-Prüfungen und binäre Delta-Updates (`exediff`) ohne Konflikt. Bei einem Versionswechsel erstellt Discords Updater einen neuen Ordner `phoenix-<neu>` — ein leichtgewichtiger Watcher oder Launcher-Shim kopiert die Proxy-DLL automatisch in den neuen Ordner.
-
-### 2.2 macOS (ARM64) — Zweistufige Strategie
-
-Auf macOS schützt Apple die original signierte `Discord.app` durch **Hardened Runtime** (Team `53Q6R32WPB`), fehlende `allow-dyld-environment-variables`/`disable-library-validation`-Entitlements und restriktive `keychain-access-groups` (Login-Token + DAVE E2EE-Schlüssel). Deshalb unterscheidet Voxcord zwei Pfade, die in Phase 0 (`Exp 0.1` & `Exp 0.2`) getestet werden:
-
-#### Pfad A: Proxy-Launcher (Minimal-invasiv, Schicht 1 + 3)
-- Voraussetzung: `Exp 0.1` bestätigt, dass der Stable-Build `LIBDISCORD_API_BASE` und `LIBDISCORD_GATEWAY_URL` auswertet.
-- **Mechanismus:** Eine eigene kleine macOS-App (`Voxcord.app` oder CLI-Launcher) startet den lokalen `voxcord-net`-Proxy und ruft das **unveränderte, original signierte** `phoenix-<ver>/Discord.app` mit gesetzten `LIBDISCORD_*`-Variablen auf.
-- **Vorteile:** Kein Resign, kein Keychain-Verlust, keine DAVE-Probleme, keine `exediff`-Konflikte, sofort update-stabil.
-- **Einschränkung:** Deckt keine Schicht-2-Hooks (native Mana-Themes, native UI-Hooks) ab.
-
-#### Pfad B: Isolierte Bundle-Kopie + `LC_LOAD_DYLIB` (Vollständiges Modding, Schicht 0–3)
-- **Wichtig gegen `exediff`:** Das Original unter `~/Library/Application Support/discord/phoenix-<ver>/Discord.app` wird **niemals in-place verändert**!
-- **Mechanismus:**
-  1. `voxcord-installer` erstellt eine schnelle APFS-Clone-Kopie (`clonefile` — belegt auf APFS praktisch 0 Byte extra Speicherplatz, Copy-on-Write!) nach `~/Library/Application Support/Voxcord/runtime/phoenix-<ver>/Discord.app`.
-  2. In die kopierte Mach-O-Binary wird ein `LC_LOAD_DYLIB`-Kommando auf `libvoxcord_loader.dylib` eingetragen (RPATH-relativ im Bundle).
-  3. Die Kopie wird lokal signiert (Ad-hoc oder — deutlich besser für Keychain-Persistenz über Updates hinweg — mit einem vom Installer einmalig im User-Keychain erzeugten lokalen Code-Signing-Zertifikat `Voxcord Local Signer`).
-  4. `Voxcord.app` startet die gepatchte Kopie und überwacht das Originalverzeichnis auf neue Phoenix-Builds, um bei Updates automatisch einen neuen APFS-Clone anzulegen.
-- **Zu klären in `Exp 0.2`:** Ob Login-Session und DAVE-Keys mit lokalem Zertifikat stabil in einem eigenen Keychain-Eintrag gespeichert bleiben.
-
-### 2.3 Linux (x64 / ARM64) — `LD_PRELOAD` (Architektonisch vorgesehen)
-- Sobald ein Linux-Build von Phoenix verfügbar ist: Wrapper-Skript / `.desktop`-Override setzt `LD_PRELOAD=/path/to/libvoxcord_loader.so`.
-- Kein Code-Signing-Problem, Original-Binary bleibt für `exediff` unangetastet.
+1. **Build Discovery:** Locate all installed Discord Phoenix channels (`stable`, `ptb`, `canary`) and compute the exact build version and **SHA-256 hash** of the main executable.
+2. **Entry / Launch:** Initialize Voxcord reliably when Phoenix starts — without breaking Discord's own update pipeline.
+3. **Updater Coexistence (`exediff`):** Ensure Discord's binary delta updater does not fail due to modified executables.
+4. **Auto Re-Patch:** Detect newly downloaded `phoenix-<new-ver>` builds and re-enable Voxcord automatically.
+5. **Safe Mode & Crash Recovery:** Never lock a user out of Discord, even if a hook or plugin crashes immediately on startup.
 
 ---
 
-## 3. Build-Identifikation & Auto-Re-Patch
+## 2. Platform Strategies
 
-Ein Phoenix-Build wird niemals nur über seinen Ordnernamen identifiziert, sondern über ein eindeutiges Tupel:
+### 2.1 Windows (x64) — DLL Proxying (Primary Path)
+
+Windows provides the cleanest native loading path because the original Phoenix executable stays **completely unmodified**.
+
+- **Mechanism:**
+  - A thin Rust proxy DLL (`voxcord-loader`) is placed next to `Discord.exe` inside the active Phoenix version folder under the name of a system DLL that Phoenix loads at startup (candidates: `version.dll`, `dbghelp.dll`, or `winmm.dll` — exact import table verified in `Exp 0.3`).
+  - All exported symbols are transparently forwarded to the genuine `%SystemRoot%\System32\<name>.dll` via export forwarding or dynamic `LoadLibraryW`.
+- **Loader-Lock-Safe `DllMain`:**
+  - Heavy initialization must **never** run inside `DllMain(DLL_PROCESS_ATTACH)` (no `tokio`, no networking, no `LoadLibrary`, no cross-thread locks — violating this causes Windows Loader Lock deadlocks).
+  - `DllMain` only calls `DisableThreadLibraryCalls` and defers `voxcord-core` initialization to a safe worker thread / entry trampoline outside the Loader Lock.
+- **`exediff` Safety:** Because `Discord.exe` remains bit-for-bit intact, code-signing checks and binary delta updates (`exediff`) continue working normally. When Discord creates a new `phoenix-<new>` folder on update, a lightweight watcher or launcher shim copies the proxy DLL into the new version directory.
+
+### 2.2 macOS (ARM64) — Two-Path Strategy
+
+On macOS, the signed `Discord.app` uses **Hardened Runtime** (Team `53Q6R32WPB`), omits `allow-dyld-environment-variables` and `disable-library-validation`, and uses restricted `keychain-access-groups` (login token + DAVE E2EE keys). Voxcord therefore defines two paths evaluated in Phase 0 (`Exp 0.1` & `Exp 0.2`):
+
+#### Path A: Proxy Launcher (Minimal-Invasive, Layers 1 + 3)
+- Prerequisite: `Exp 0.1` confirms that Stable Phoenix honors `LIBDISCORD_API_BASE` and `LIBDISCORD_GATEWAY_URL`.
+- **Mechanism:** A lightweight launcher (`Voxcord.app` or CLI) starts the local `voxcord-net` proxy and spawns the **unmodified, originally signed** `phoenix-<ver>/Discord.app` with `LIBDISCORD_*` environment variables set.
+- **Advantages:** No re-signing, no Keychain breakage, no DAVE issues, zero `exediff` conflicts, high update resilience.
+- **Limitation:** Does not provide Layer 2 native hooks (Mana themes, native UI hooks).
+
+#### Path B: Isolated APFS Bundle Clone + `LC_LOAD_DYLIB` (Full Modding, Layers 0–3)
+- **Critical for `exediff`:** The original app at `~/Library/Application Support/discord/phoenix-<ver>/Discord.app` is **never modified in place**.
+- **Mechanism:**
+  1. `voxcord-installer` creates an instant copy-on-write APFS clone (`clonefile` — virtually 0 extra disk space!) at `~/Library/Application Support/Voxcord/runtime/phoenix-<ver>/Discord.app`.
+  2. An `LC_LOAD_DYLIB` load command pointing to `libvoxcord_loader.dylib` (bundle-relative `@executable_path/../Frameworks/...`) is inserted into the cloned Mach-O binary.
+  3. The clone is signed locally — either ad-hoc or (preferred for Keychain persistence across updates) with a local self-signed code-signing certificate (`Voxcord Local Signer`) created once in the user's Login Keychain.
+  4. `Voxcord.app` launches the patched clone and watches Discord's directory for new `phoenix-*` versions to clone automatically.
+- **Verified in `Exp 0.2`:** Whether login sessions and DAVE persistent keys remain stable across restarts/updates when signed with a persistent local certificate.
+
+### 2.3 Linux (x64 / ARM64) — `LD_PRELOAD` (Architecturally Planned)
+- Once a Linux Phoenix build ships: a wrapper script / `.desktop` override sets `LD_PRELOAD=/path/to/libvoxcord_loader.so`.
+- No code-signing obstacles; the original binary stays untouched for `exediff`.
+
+---
+
+## 3. Build Identification & Auto Re-Patch
+
+Voxcord never identifies a Phoenix build solely by folder name. Each build is keyed by a unique fingerprint:
 
 ```json
 {
@@ -69,40 +68,40 @@ Ein Phoenix-Build wird niemals nur über seinen Ordnernamen identifiziert, sonde
 }
 ```
 
-### Verhalten bei erkanntem Phoenix-Update
-1. Beim Start prüft der Loader den `binary_sha256` gegen den letzten bekannten Stand.
-2. Ist der Build neu:
-   - Schicht 0 lädt (sofern online) die neueste **Ed25519-signierte** `offsets.json` nach.
-   - Gibt es passende, verifizierte Signaturen → normaler Start aller Schichten.
-   - Gibt es **noch keine** Offsets für den brandneuen Build → **Degraded Mode**: Schicht 1 (Netzwerk/Protokoll) und Schicht 3 (Daten-Plugins) starten normal, Schicht 2 (Native Hooks/Themes) wird sauber übersprungen und eine Benachrichtigung im Begleitfenster angezeigt.
+### Behavior When a Phoenix Update Is Detected
+1. On startup, the loader compares `binary_sha256` against the last known build.
+2. If a new build is detected:
+   - Layer 0 fetches the latest **Ed25519-signed** `offsets.json` (when online).
+   - Matching, verified signatures present → normal startup across all layers.
+   - No offsets available yet for the brand-new build → **Degraded Mode**: Layer 1 (network/protocol) and Layer 3 (data plugins) start normally while Layer 2 (native hooks/themes) cleanly disables itself and notifies the user in `voxcord-ui`.
 
 ---
 
-## 4. Safe-Mode & Crash-Recovery
+## 4. Safe Mode & Crash Recovery
 
-Ein Client-Mod darf Discord niemals unbenutzbar machen. Schicht 0 implementiert eine dreistufige Absicherung:
+A client mod must never render Discord unusable. Layer 0 enforces three recovery safeguards:
 
-### 4.1 Automatischer Boot-Counter (`boot.lock`)
-1. Direkt beim Einstieg von `voxcord-loader` wird `channels/<channel>/boot.lock` gelesen/inkrementiert (`failed_boots += 1`, Zeitstempel).
-2. Ein Hintergrund-Timer setzt `failed_boots = 0` zurück, sobald Phoenix **15 Sekunden stabil gelaufen** ist (Heartbeat).
-3. Ist beim Start `failed_boots >= 2`:
-   - Voxcord wechselt automatisch in den **Safe-Mode**.
-   - Alle Schicht-2-Hooks und alle Userplugins (außer `NoTrack`) werden deaktiviert.
-   - `voxcord-ui` öffnet sich automatisch mit der Meldung „Safe-Mode aktiviert“, zeigt das letzte Crash-Log an und erlaubt gezieltes Deaktivieren verdächtiger Plugins/Hooks.
+### 4.1 Automatic Boot Counter (`boot.lock`)
+1. Immediately upon entering `voxcord-loader`, `channels/<channel>/boot.lock` is incremented (`failed_boots += 1`, timestamp).
+2. A background timer resets `failed_boots = 0` once Phoenix has run stably for **15 seconds** (heartbeat).
+3. If `failed_boots >= 2` on launch:
+   - Voxcord automatically enters **Safe Mode**.
+   - All Layer 2 hooks and all user plugins (except `NoTrack`) are disabled.
+   - `voxcord-ui` opens automatically displaying the Safe Mode notice, the latest crash log, and quick toggles to disable suspect plugins or hooks.
 
-### 4.2 Manueller Override
-- **Tastenkombination:** Halten von `Shift` während der ersten 2 Sekunden beim Start erzwingt den Safe-Mode.
-- **Umgebungsvariable:** `VOXCORD_SAFE_MODE=1` (Safe-Mode) oder `VOXCORD_DISABLE=1` (vollständiger Bypass — Loader tut nichts und gibt Kontrolle sofort an Phoenix weiter).
+### 4.2 Manual Overrides
+- **Hotkey:** Holding `Shift` during the first 2 seconds of startup forces Safe Mode.
+- **Environment variables:** `VOXCORD_SAFE_MODE=1` forces Safe Mode; `VOXCORD_DISABLE=1` completely bypasses Voxcord so the loader immediately returns control to Phoenix.
 
-### 4.3 Panic- & Signal-Isolation
-- Sämtlicher Rust-Code in Voxcord fängt Panics an jeder FFI-Grenze via `std::panic::catch_unwind` ab (ein Rust-Panic über eine FFI-Grenze ist Undefined Behavior und tötet sonst den Host-Prozess).
-- Crash-Dumps von Phoenix werden im `NoTrack`-Layer abgefangen, damit kein Voxcord-Stacktrace an Discord/Sentry gesendet wird.
+### 4.3 Panic & Signal Isolation
+- All Rust code in Voxcord wraps every FFI boundary in `std::panic::catch_unwind` (unwinding across an FFI boundary is Undefined Behavior and terminates the host process).
+- Phoenix crash reporting is intercepted by `NoTrack` so Voxcord stack traces are never uploaded to Discord/Sentry.
 
 ---
 
-## 5. Deinstallation & Hygiene
+## 5. Clean Uninstallation
 
-`voxcord-installer uninstall` entfernt restlos:
-- Windows: Proxy-DLLs aus allen `phoenix-*`-Ordnern.
-- macOS: `Voxcord.app`, APFS-Clone-Bundles unter `~/Library/Application Support/Voxcord/runtime/` (Original-Discord bleibt unberührt).
-- Optional (per Flag `--purge-data`): User-Plugins, Themes und Configs.
+`voxcord-installer uninstall` cleanly removes:
+- Windows: proxy DLLs from all `phoenix-*` directories.
+- macOS: `Voxcord.app` and APFS clones under `~/Library/Application Support/Voxcord/runtime/` (original Discord stays untouched).
+- Optional (`--purge-data`): user plugins, themes, and configuration files.

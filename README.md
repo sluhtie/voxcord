@@ -15,93 +15,93 @@
 </p>
 
 <p>
-  <strong>Ein nativer Open-Source-Client-Mod für Discord Phoenix (Rust &amp; GPUI).</strong><br/>
-  Userplugins in TypeScript, Mana-Design-Themes, Privacy-Schutz und Update-Resilienz — im Geiste von <a href="https://github.com/Vendicated/Vencord">Vencord</a>, von Grund auf neu für Discords nativen Client entworfen.
+  <strong>A native open-source client mod for Discord Phoenix (Rust &amp; GPUI).</strong><br/>
+  TypeScript user plugins, Mana design themes, privacy protection, and update resilience — inspired by <a href="https://github.com/Vendicated/Vencord">Vencord</a>, architected from scratch for Discord's native desktop client.
 </p>
 
 <p>
-  <a href="docs/PLAN.md"><strong>Architekturplan</strong></a> ·
-  <a href="docs/architecture/overview.md"><strong>System-Architektur</strong></a> ·
-  <a href="docs/specs/plugin-api.md"><strong>Plugin-API</strong></a> ·
-  <a href="docs/specs/theme-format.md"><strong>Theme-Format</strong></a> ·
-  <a href="docs/recon/phase-0-runbook.md"><strong>Phase-0-Runbook</strong></a>
+  <a href="docs/PLAN.md"><strong>Master Plan</strong></a> ·
+  <a href="docs/architecture/overview.md"><strong>Architecture</strong></a> ·
+  <a href="docs/specs/plugin-api.md"><strong>Plugin API</strong></a> ·
+  <a href="docs/specs/theme-format.md"><strong>Theme Format</strong></a> ·
+  <a href="docs/recon/phase-0-runbook.md"><strong>Phase 0 Runbook</strong></a>
 </p>
 
 </div>
 
 ---
 
-## Warum Voxcord?
+## Why Voxcord?
 
-Mit **Discord Phoenix** verabschiedet sich Discord von Electron, Chromium-DOM, CSS und React und setzt auf eine einzelne, statisch gelinkte **Rust-Binary** mit **GPUI** (Zed-Fork) und dem Design-System **Mana**. Bestehende Electron-Mods wie Vencord lassen sich deshalb nicht einfach portieren.
+With **Discord Phoenix**, Discord is replacing Electron, the Chromium DOM, CSS, and React with a single statically linked **Rust binary** powered by **GPUI** (Zed fork) and the **Mana** design system. Existing Electron client mods like Vencord cannot be ported directly.
 
-**Voxcord** löst dieses Problem mit einer klaren Trennung aus update-stabilen und nativen Schichten:
+**Voxcord** solves this through a strict separation between update-resilient protocol layers and native hooking layers:
 
-| Säule | Ansatz in Voxcord |
+| Pillar | Voxcord Approach |
 |---|---|
-| **Update-stabile Daten-Schicht** | Protokoll-Interception für REST & Gateway (`zlib`/`zstd`, ETF/JSON, `resume_gateway_url`) plus eigener State-Mirror (`voxcord-state`) und standardmäßig aktives `NoTrack` — unabhängig vom Binary-Layout. |
-| **Sandboxed TypeScript-Plugins** | Eingebettete **QuickJS**-Runtime mit `@voxcord/types`, deklarativen Manifest-Capabilities, 25-ms-Watchdog und strikter Token-Redaction. Kein Node.js beim Endnutzer nötig. |
-| **Mana-Themes ohne CSS** | Deklaratives **TOML-Theme-Format** für Mana-Design-Tokens, Live-Reload und ein eingebauter **CSS-Variablen-Importer** für bestehende Vencord-/BetterDiscord-Themes. |
-| **Sicherheit & Crash-Schutz** | Ed25519-signierte `offsets.json` + lokale Byte-Signaturprüfung, automatischer **Safe-Mode** nach Fehlstarts, Graceful Degradation und `exediff`-schonende Loader für **macOS (ARM64)** & **Windows (x64)**. |
+| **Update-Resilient Data Layer** | Protocol-level REST & Gateway interception (`zlib`/`zstd`, ETF/JSON, `resume_gateway_url`) backed by a lightweight state mirror (`voxcord-state`) and always-on `NoTrack` — decoupled from binary layouts. |
+| **Sandboxed TypeScript Plugins** | Embedded **QuickJS** runtime with `@voxcord/types`, declarative manifest capabilities, a 25 ms watchdog budget, and strict token redaction. End users do not need Node.js installed. |
+| **Mana Themes Without CSS** | Declarative **TOML theme format** targeting Mana design tokens, live reload, and a built-in **CSS variable importer** for existing Vencord and BetterDiscord themes. |
+| **Security & Crash Resilience** | Ed25519-signed `offsets.json` with local byte-signature verification, automatic **Safe Mode** after failed launches, graceful degradation, and `exediff`-safe loaders targeting **macOS (ARM64)** & **Windows (x64)** in parallel. |
 
 ---
 
-## Architektur auf einen Blick
+## Architecture at a Glance
 
-| Schicht | Crates | Verantwortung | Update-Stabilität |
+| Layer | Crates | Responsibilities | Update Resilience |
 |---|---|---|---|
-| **0 · Loader & Safe-Mode** | `voxcord-installer`, `voxcord-loader` | Windows DLL-Proxy, macOS Proxy/APFS-Clone, Multi-Channel, `exediff`-Schutz, Safe-Mode | Mittel |
-| **1 · Netzwerk & State** | `voxcord-net`, `voxcord-state` | REST/Gateway-Pipeline, `NoTrack` & Sentry-Blocker, LRU/SQLite State-Mirror | **Hoch** |
-| **2 · Native Hooks & Themes** | `voxcord-core`, `voxcord-theme` | Ed25519-signierte Offsets, Rust-ABI-sichere Data-/VTable-Hooks, Mana-Theme-Engine | Niedrig *(mit Fallback)* |
-| **3 · Plugin-Runtime & UI** | `voxcord-js`, `voxcord-ui`, `@voxcord/types` | QuickJS-Worker, Capabilities, Token-Redaction, GPUI-Begleitfenster über lokales IPC | **Hoch** |
+| **0 · Loader & Safe Mode** | `voxcord-installer`, `voxcord-loader` | Windows DLL proxy, macOS proxy/APFS clone, multi-channel discovery, `exediff` safety, Safe Mode | Medium |
+| **1 · Network & State** | `voxcord-net`, `voxcord-state` | REST/Gateway pipeline, `NoTrack` & Sentry blocker, LRU/SQLite state mirror | **High** |
+| **2 · Native Hooks & Themes** | `voxcord-core`, `voxcord-theme` | Ed25519-signed offsets, Rust-ABI-safe data/vtable hooks, Mana theme engine | Low *(graceful fallback)* |
+| **3 · Plugin Runtime & UI** | `voxcord-js`, `voxcord-ui`, `@voxcord/types` | QuickJS worker, capabilities, token redaction, GPUI companion window over authenticated IPC | **High** |
 
 ---
 
-## Dokumentation
+## Documentation
 
-Das Projekt folgt einem **Docs-First-Ansatz** — Architektur, Sicherheitsmodell und Machbarkeits-Tests werden sauber spezifiziert, bevor Code entsteht:
+Voxcord follows a **docs-first workflow** — architecture, threat modeling, and feasibility experiments are thoroughly specified before writing production code:
 
-### Master-Plan & Übersicht
-- **[docs/PLAN.md](docs/PLAN.md)** — Vision, 4-Schichten-Architektur, Repo-Layout, 5-Phasen-Roadmap und Risiko-Matrix.
+### Master Plan & Overview
+- **[docs/PLAN.md](docs/PLAN.md)** — Vision, 4-layer architecture, repository layout, 5-phase roadmap, and risk matrix.
 
-### Architektur
-- **[docs/architecture/overview.md](docs/architecture/overview.md)** — Gesamtarchitektur, Prozess-/Thread-Topologie, IPC-Protokoll & Dateisystem-Layout.
-- **[docs/architecture/layer-0-loader.md](docs/architecture/layer-0-loader.md)** — Plattform-Loader (Windows / macOS / Linux), `exediff`-Updater-Koexistenz & Safe-Mode.
-- **[docs/architecture/layer-1-network-state.md](docs/architecture/layer-1-network-state.md)** — Proxy vs. In-Process, Gateway-Kompression/Encoding/Resume, `voxcord-state` & `NoTrack`.
-- **[docs/architecture/layer-2-hooks-themes.md](docs/architecture/layer-2-hooks-themes.md)** — Rust-ABI-Hooking (ARM64 & x64), `sigscan`, signierte `offsets.json` & Mana-Themes.
-- **[docs/architecture/ci-and-workflows.md](docs/architecture/ci-and-workflows.md)** — Geplante GitHub Actions Workflows (CI-Matrix, Security-Audit, Release, Offset-CI).
+### Architecture
+- **[docs/architecture/overview.md](docs/architecture/overview.md)** — System architecture, process/thread topology, IPC contract, and filesystem layout.
+- **[docs/architecture/layer-0-loader.md](docs/architecture/layer-0-loader.md)** — Platform loaders (Windows / macOS / Linux), `exediff` updater coexistence, and Safe Mode.
+- **[docs/architecture/layer-1-network-state.md](docs/architecture/layer-1-network-state.md)** — Proxy vs. in-process hooks, gateway compression/encoding/resume, `voxcord-state`, and `NoTrack`.
+- **[docs/architecture/layer-2-hooks-themes.md](docs/architecture/layer-2-hooks-themes.md)** — Rust ABI hooking (ARM64 & x64), `sigscan`, Ed25519-signed `offsets.json`, and Mana themes.
+- **[docs/architecture/ci-and-workflows.md](docs/architecture/ci-and-workflows.md)** — Planned GitHub Actions workflows (cross-platform CI, security audit, releases, automated offset pipeline).
 
-### Spezifikationen
-- **[docs/specs/plugin-api.md](docs/specs/plugin-api.md)** — `.vxplugin`-Format, `manifest.json`, Capabilities, `@voxcord/types`, QuickJS-Limits & CLI-Workflow.
-- **[docs/specs/theme-format.md](docs/specs/theme-format.md)** — TOML-Theme-Schema, Mana-Token-Referenz, CSS-Variablen-Importer & Live-Reload.
-- **[docs/specs/security-and-testing.md](docs/specs/security-and-testing.md)** — Threat-Model, Token-/PII-Redaction, Ed25519-Verifikation & Mock-Discord-Test-Harness.
+### Specifications
+- **[docs/specs/plugin-api.md](docs/specs/plugin-api.md)** — `.vxplugin` package format, `manifest.json`, capabilities, `@voxcord/types`, QuickJS limits, and CLI workflow.
+- **[docs/specs/theme-format.md](docs/specs/theme-format.md)** — TOML theme schema, Mana token catalog, CSS variable importer, and live reload.
+- **[docs/specs/security-and-testing.md](docs/specs/security-and-testing.md)** — Threat model, token/PII redaction, Ed25519 verification, and `voxcord-mock-discord` test harness.
 
 ### Reverse Engineering & Phase 0
-- **[docs/recon/phoenix-2.0.101321.md](docs/recon/phoenix-2.0.101321.md)** — Technische Analyse des macOS-Referenz-Builds `phoenix-2.0.101321`.
-- **[docs/recon/phase-0-runbook.md](docs/recon/phase-0-runbook.md)** — Schritt-für-Schritt-Testprotokoll & Go/No-Go-Kriterien (`Exp 0.1`–`Exp 0.5`).
+- **[docs/recon/phoenix-2.0.101321.md](docs/recon/phoenix-2.0.101321.md)** — Technical recon report of macOS reference build `phoenix-2.0.101321`.
+- **[docs/recon/phase-0-runbook.md](docs/recon/phase-0-runbook.md)** — Step-by-step experimental runbook and go/no-go criteria (`Exp 0.1`–`Exp 0.5`).
 
 ---
 
 ## Roadmap
 
-- [x] **Phase 0a — Architektur & Spezifikation:** Vollständige Doku, Threat-Model, Plugin- & Theme-Specs, Repo-Setup.
-- [ ] **Phase 0b — Machbarkeits-Tests (`Exp 0.1`–`0.5`):** `LIBDISCORD_*`-Proxy-Test, macOS Resign/Keychain-Test, Windows DLL-Proxy-PoC, Mana-Token-Disassembly.
-- [ ] **Phase 1 — MVP:** Cargo-Workspace, Loader & Safe-Mode (macOS + Windows), Schicht 1 + `voxcord-state`, QuickJS-Runtime, GPUI-Begleitfenster, erste 5 Plugins (`NoTrack`, `MessageLogger`, `SilentTyping`, `Experiments`, `ClientThemeUnlock`).
-- [ ] **Phase 2 — Theme-Engine:** Mana-Token-Hooks, TOML-Themes, Vencord/BD-CSS-Importer, Live-Reload & Token-Inspektor.
-- [ ] **Phase 3 — Native UI-Integration:** Settings-Tab direkt in Phoenix, Kontextmenü-, Chatbar- & Badge-Slots.
-- [ ] **Phase 4 — Automatisierung & Ökosystem:** Automatisierte Ed25519-Offset-CI, Cross-Platform-Installer & Community-Store.
+- [x] **Phase 0a — Architecture & Specs:** Complete modular documentation, threat model, plugin & theme specs, repository setup.
+- [ ] **Phase 0b — Feasibility Experiments (`Exp 0.1`–`0.5`):** `LIBDISCORD_*` proxy test, macOS resign/keychain test, Windows DLL proxy PoC, Mana token disassembly.
+- [ ] **Phase 1 — MVP:** Cargo workspace, loader & Safe Mode (macOS + Windows), Layer 1 + `voxcord-state`, QuickJS runtime, GPUI companion UI, first 5 built-in plugins (`NoTrack`, `MessageLogger`, `SilentTyping`, `Experiments`, `ClientThemeUnlock`).
+- [ ] **Phase 2 — Theme Engine:** Mana token hooks, TOML themes, Vencord/BD CSS importer, live reload, and token inspector.
+- [ ] **Phase 3 — Native UI Integration:** Native settings tab inside Phoenix, context menu, chat bar, and badge slots.
+- [ ] **Phase 4 — Automation & Ecosystem:** Automated Ed25519 offset CI, cross-platform installer, and community registry.
 
 ---
 
-## Mitwirken, Sicherheit & rechtlicher Hinweis
+## Contributing, Security & Legal Notice
 
-- **Beitragen:** Siehe [CONTRIBUTING.md](CONTRIBUTING.md).
-- **Sicherheitslücken:** Bitte privat melden — siehe [SECURITY.md](SECURITY.md).
-- **Nutzungsbedingungen:** Client-Mods verstoßen gegen Discords Terms of Service. Voxcord lehnt Selfbot-, Automatisierungs- oder API-Missbrauchs-Features strikt ab und konzentriert sich auf rein clientseitige Verbesserungen.
-- **Keine proprietären Dateien:** Dieses Repository enthält und verteilt keinerlei Binärdateien, Assets oder Code von Discord. Alle Modifikationen erfolgen ausschließlich lokal beim Nutzer.
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Security Vulnerabilities:** Please report privately — see [SECURITY.md](SECURITY.md).
+- **Terms of Service:** Client modifications violate Discord's Terms of Service. Voxcord strictly rejects selfbot, automation, or API abuse features and focuses exclusively on client-side enhancements.
+- **No Proprietary Files:** This repository does not contain or distribute any Discord binaries, assets, or proprietary code. All modifications are performed strictly locally on the user's machine.
 
 ---
 
 <div align="center">
-  <sub>Lizenziert unter der <a href="LICENSE">GNU General Public License v3.0 (GPL-3.0)</a> · Nicht affiliiert mit Discord Inc.</sub>
+  <sub>Licensed under the <a href="LICENSE">GNU General Public License v3.0 (GPL-3.0)</a> · Not affiliated with Discord Inc.</sub>
 </div>

@@ -1,28 +1,28 @@
-name: Feature- oder Plugin-Idee
-description: Neues Feature, Plugin oder Theme-Verbesserung vorschlagen
+name: Feature or Plugin Idea
+description: Suggest a new feature, plugin, or theming improvement
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        Hinweis: Ideen mit Selfbot- oder Automatisierungs-Verhalten (Auto-Messaging, Scraping, Rate-Limit-Bypass) werden nicht umgesetzt.
+        Note: Ideas involving selfbot or automation behavior (auto-messaging, scraping, rate-limit evasion) will not be accepted.
   - type: dropdown
     id: layer
     attributes:
-      label: Betroffener Bereich
+      label: Affected Layer
       options:
-        - Schicht 0 (Loader / Installer / Safe-Mode)
-        - Schicht 1 (Netzwerk / State / Daten-Plugin)
-        - Schicht 2 (Native Hooks / Mana-Themes)
-        - Schicht 3 (Plugin-API / QuickJS / UI)
-        - Dokumentation / Tooling
+        - Layer 0 (Loader / Installer / Safe Mode)
+        - Layer 1 (Network / State / Data Plugin)
+        - Layer 2 (Native Hooks / Mana Themes)
+        - Layer 3 (Plugin API / QuickJS / UI)
+        - Documentation / Tooling
     validations:
       required: true
   - type: textarea
     id: summary
     attributes:
-      label: Beschreibung & Nutzen
-      placeholder: Welches Problem löst die Idee? Falls es ein Vencord-Vorbild gibt, gerne nennen.
+      label: Description & Motivation
+      placeholder: What problem does this solve? Feel free to mention an existing Vencord plugin as reference.
     validations:
       required: true

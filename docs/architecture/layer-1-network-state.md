@@ -1,110 +1,110 @@
-# Schicht 1: Daten-, Protokoll- & State-Schicht
+# Layer 1: Data, Protocol & State Layer
 
 **Crates:** `voxcord-net`, `voxcord-state`  
-**Kernvorteil:** Hängt am Discord-Protokoll statt am Binary-Layout — überlebt Discord-Updates in der Regel ohne Anpassung.
+**Core Advantage:** Bound to Discord's wire protocol rather than binary layouts — survives routine Discord updates intact.
 
 ---
 
-## 1. Zwei Transport-Modi (Entscheidung in Phase 0)
+## 1. Two Transport Modes (Decided in Phase 0)
 
-Schicht 1 ist über ein gemeinsames Trait-Interface (`NetInterceptor`) abstrahiert, sodass Plugins und `voxcord-state` unabhängig davon funktionieren, wie der Traffic abgefangen wird:
+Layer 1 exposes a uniform internal interface (`NetInterceptor`) so plugins and `voxcord-state` work identically regardless of how traffic is captured:
 
-### Modus A: Lokaler Proxy über `LIBDISCORD_*` (Bevorzugt)
-- **Aktivierung:** Start von Phoenix mit `LIBDISCORD_API_BASE=http(s)://127.0.0.1:<port>/api` und `LIBDISCORD_GATEWAY_URL=ws(s)://127.0.0.1:<port>/gateway`.
-- **Vorteile:** Plattformübergreifend identisch, keine Native Hooks nötig, funktioniert auch unter strengstem macOS Code-Signing.
-- **TLS-Risiko & Lösung (zu prüfen in `Exp 0.1`):**
-  - Falls Phoenix `http://127.0.0.1` / `ws://127.0.0.1` akzeptiert → direkter Klartext-Loopback (nur auf `127.0.0.1` gebunden, nie auf `0.0.0.0`), Upstream spricht reguläres TLS 1.3 mit `discord.com`.
-  - Falls Phoenix `https://` / `wss://` erzwingt und `rustls-platform-verifier` nutzt → lokal generierte, nur auf `127.0.0.1` ausgestellte Root-CA (opt-in durch User) oder Fallback auf Modus B, falls Certificate-Pinning aktiv ist.
+### Mode A: Local Proxy via `LIBDISCORD_*` (Preferred)
+- **Activation:** Launch Phoenix with `LIBDISCORD_API_BASE=http(s)://127.0.0.1:<port>/api` and `LIBDISCORD_GATEWAY_URL=ws(s)://127.0.0.1:<port>/gateway`.
+- **Advantages:** Identical across platforms, zero native hooks required, works even under strict macOS code signing.
+- **TLS & Pinning Strategy (verified in `Exp 0.1`):**
+  - If Phoenix accepts `http://127.0.0.1` / `ws://127.0.0.1` → plaintext loopback bound strictly to `127.0.0.1` (never `0.0.0.0`), with regular TLS 1.3 upstream to `discord.com`.
+  - If Phoenix enforces `https://` / `wss://` using `rustls-platform-verifier` → locally generated root CA scoped strictly to `127.0.0.1` (opt-in by the user), or fall back to Mode B if certificate pinning is enabled.
 
-### Modus B: In-Process Interception (Fallback / Ergänzung)
-- Falls `LIBDISCORD_*` im Stable-Build ignoriert wird oder Certificate-Pinning greift:
-- Hooks auf die Netzwerk-/Gateway-Schicht von `libdiscord` (über Schicht 2), die dekodierte Events/Requests durch dieselbe `voxcord-net`-Pipeline leiten.
+### Mode B: In-Process Interception (Fallback / Complement)
+- If Stable Phoenix ignores `LIBDISCORD_*` or enforces certificate pinning:
+- Hook `libdiscord`'s networking/gateway dispatch layer (via Layer 2) and route decoded requests/events through the exact same `voxcord-net` pipeline.
 
 ---
 
-## 2. Gateway-Pipeline: Kompression, Encoding & Resume
+## 2. Gateway Pipeline: Compression, Encoding & Resume
 
-Discord-Desktop-Clients sprechen am Gateway kein simples Klartext-JSON. In Phoenix' Binary wurden `zstd-0.14.3`, `zune-inflate`, `tokio-tungstenite` und `crates/proto` gefunden. Die Gateway-Pipeline von `voxcord-net` muss daher folgende Realitäten sauber beherrschen:
+Discord desktop clients do not speak raw uncompressed JSON on the Gateway. Phoenix's binary includes `zstd-0.14.3`, `zune-inflate`, `tokio-tungstenite`, and `crates/proto`. `voxcord-net` must therefore handle the full wire protocol cleanly:
 
 ```mermaid
 flowchart LR
     Phoenix["Phoenix Client"] <-->|"WS (zlib/zstd + ETF/JSON)"| ClientSide["1. Stream Decompress & Decode"]
     ClientSide --> Router["2. Event Pipeline (NoTrack → State → Plugins)"]
     Router --> UpstreamSide["3. Re-Encode & Stream Compress"]
-    UpstreamSide <-->|"WSS (Original-Parameter)"| DiscordGW["Discord Gateway"]
+    UpstreamSide <-->|"WSS (Original Params)"| DiscordGW["Discord Gateway"]
 ```
 
-### 2.1 Streaming-Kompression (`zlib-stream` & `zstd-stream`)
-- Bei `compress=zlib-stream` oder `compress=zstd-stream` teilen sich **alle** Nachrichten einer WebSocket-Session einen fortlaufenden Kompressions-Kontext (Shared Dictionary/Window).
-- Man darf deshalb **nicht** einfach einzelne Frames isoliert entpacken oder verwerfen — sonst gerät der Kompressions-State zwischen Client und Server sofort asynchron und Phoenix wirft einen Dekompressionsfehler!
-- **Korrekte Lösung:** `voxcord-net` hält **zwei unabhängige** Kompressions-Kontexte pro Verbindung:
-  1. `upstream_decompressor` + `upstream_compressor` (zur Discord-Seite)
-  2. `client_compressor` + `client_decompressor` (zur Phoenix-Seite)
-- Dadurch können Events beliebig verworfen (`drop`), verändert (`modify`), ersetzt (`replaceWith`) oder synthetisch injiziert (`inject`) werden, ohne dass ein Stream-Kontext korrumpiert wird.
+### 2.1 Streaming Compression (`zlib-stream` & `zstd-stream`)
+- Under `compress=zlib-stream` or `compress=zstd-stream`, **all** WebSocket messages share a continuous compression context (sliding dictionary/window).
+- Dropping or rewriting individual frames in place corrupts the shared compression state and causes immediate client decompression failures.
+- **Design:** `voxcord-net` maintains **two independent** streaming contexts per session:
+  1. `upstream_decompressor` + `upstream_compressor` (Discord side)
+  2. `client_compressor` + `client_decompressor` (Phoenix side)
+- This allows plugins to `drop`, `modify`, `replaceWith`, or synthetically `inject` arbitrary events cleanly without desynchronizing either stream.
 
-### 2.2 Encoding-Formate (JSON, ETF, Protobuf)
-- Beim WebSocket-Handshake liest `voxcord-net` die Query-Parameter (`?v=10&encoding=etf&compress=zstd-stream` o. Ä.) aus.
-- **Strategie:**
-  - `encoding=json`: Direkt über `serde_json` dekodieren.
-  - `encoding=etf` (Erlang External Term Format): Vollständiger Rust-ETF-Codec (inkl. 64-Bit-Snowflakes, die in JS/JSON als Strings repräsentiert werden müssen — **niemals** als IEEE-754 `f64`, da 64-Bit-Snowflakes sonst Genauigkeit verlieren!).
-  - `encoding=protobuf` (falls Phoenix Protobuf am Gateway nutzt — in `Exp 0.1` zu prüfen): Entweder Protobuf-Codec oder (im Proxy-Modus) transparentes Aushandeln von `encoding=json`/`etf` Richtung Client, falls Phoenix mehrere Formate unterstützt.
+### 2.2 Encoding Formats (JSON, ETF, Protobuf)
+- On WebSocket handshake, `voxcord-net` inspects query parameters (e.g., `?v=10&encoding=etf&compress=zstd-stream`).
+- **Codec Support:**
+  - `encoding=json`: Direct `serde_json` decoding.
+  - `encoding=etf` (Erlang External Term Format): Full Rust ETF codec preserving 64-bit Snowflakes as **strings** across the JS bridge (**never** IEEE-754 `f64`, which loses precision above 53 bits).
+  - `encoding=protobuf` (if Phoenix uses Protobuf on the Gateway — checked in `Exp 0.1`): Either a dedicated Protobuf codec or transparent negotiation with upstream if supported.
 
-### 2.3 Sequenznummern (`s`) & `resume_gateway_url`
-- **KRITISCH — `resume_gateway_url`:** Im `READY`-Event (Opcode `0`, `t: "READY"`) schickt Discord das Feld `d.resume_gateway_url` (z. B. `wss://gateway-us-east1-b.discord.gg`).
-  - `voxcord-net` **muss** diese URL im `READY`-Payload abfangen, das echte Upstream-Ziel intern speichern und dem Client stattdessen die eigene lokale Proxy-URL (`ws(s)://127.0.0.1:<port>/resume/<session_id>`) übergeben!
-  - Andernfalls umgeht Phoenix beim ersten Reconnect den Proxy komplett.
-- **Sequenznummern (`s`):**
-  - Verwirft ein Plugin ein Event (z. B. `MESSAGE_DELETE`), behält `voxcord-net` das echte `s` für Heartbeats/Resumes Richtung Discord bei und verwaltet bei Bedarf ein sauberes Mapping Richtung Client, damit Phoenix keine fehlende Sequenznummer meldet und einen unnötigen Reconnect auslöst.
-
----
-
-## 3. REST-Pipeline & verpflichtendes `NoTrack`
-
-Jeder ausgehende HTTP-Request durchläuft zuerst die fest eingebaute Privacy-/Sicherheitsstufe (noch vor Userplugins):
-
-### 3.1 `NoTrack` & Crash-Telemetrie-Blocker (Standardmäßig AN)
-Blockiert oder beantwortet lokal mit `204 No Content` / `200 OK {}`:
-- `POST /api/v*/science` (Analytics / Experiment-Tracking)
-- `POST /api/v*/metrics` & Client-Performance-Telemetrie
-- Sentry- & `errmon`-Ingest-Endpunkte (verhindert, dass durch Voxcord ausgelöste Fehler, Stacktraces oder geladene Libraries an Discord gemeldet werden).
-- **Wichtig:** Requests werden lokal sauber mit erwartetem HTTP-Status beantwortet (kein harter Connection-Reset), damit Phoenix keine endlosen Retry-Schleifen fährt.
-
-### 3.2 REST-Interception für Plugins
-- Plugins mit Capability `http:intercept` können Pfade/Methoden registrieren (z. B. `POST /channels/:id/typing` für `SilentTyping`).
-- **Strikte Sperrliste (Immutable Endpoints):** Authentifizierungs-, Zahlungs-, MFA- und Account-Sicherheits-Endpunkte (`/auth/*`, `/users/@me/mfa/*`, `/billing/*`) sowie der `Authorization`-Header sind für Userplugins **niemals** lesbar oder manipulierbar.
+### 2.3 Sequence Numbers (`s`) & `resume_gateway_url`
+- **CRITICAL — `resume_gateway_url`:** In the `READY` dispatch payload (Opcode `0`, `t: "READY"`), Discord provides `d.resume_gateway_url` (e.g., `wss://gateway-us-east1-b.discord.gg`).
+  - `voxcord-net` **must** capture that URL, store the real upstream target per session, and rewrite `d.resume_gateway_url` to point back at the local proxy (`ws(s)://127.0.0.1:<port>/resume/<session_id>`).
+  - Otherwise Phoenix bypasses the proxy on its very first reconnect.
+- **Sequence Numbers (`s`):**
+  - When a plugin drops an event (e.g., `MESSAGE_DELETE`), `voxcord-net` tracks the true upstream `s` for heartbeats and resumes toward Discord while maintaining consistent client-facing sequence numbers so Phoenix does not trigger spurious reconnects.
 
 ---
 
-## 4. State-Mirror (`voxcord-state`)
+## 3. REST Pipeline & Always-On `NoTrack`
 
-Da Phoenix keine zugänglichen JS/Flux-Stores wie Electron/Vencord besitzt, stellt `voxcord-state` einen eigenen, schnellen, rein lesbaren State-Mirror für Plugins bereit.
+Every outgoing HTTP request passes through the built-in privacy/safety stage before any user plugin runs:
 
-### 4.1 Gespiegelte Entitäten
+### 3.1 `NoTrack` & Crash Telemetry Blocker (Enabled by Default)
+Intercepts and responds locally with `204 No Content` / `200 OK {}`:
+- `POST /api/v*/science` (analytics / experiment telemetry)
+- `POST /api/v*/metrics` & client performance telemetry
+- Sentry and `errmon` ingest endpoints (ensuring Voxcord-induced crashes, stack traces, or loaded libraries are never reported to Discord).
+- **Important:** Requests receive valid HTTP responses locally (not abrupt connection resets) so Phoenix does not enter retry storms.
 
-| Store | Primärschlüssel | Gespeist aus | Speicherstrategie |
+### 3.2 REST Interception for Plugins
+- Plugins with capability `http:intercept` may match specific methods and routes (e.g., `POST /channels/:id/typing` for `SilentTyping`).
+- **Immutable Endpoint Denylist:** Authentication, billing, MFA, and account security endpoints (`/auth/*`, `/users/@me/mfa/*`, `/billing/*`) as well as the `Authorization` header are **never** readable or modifiable by user plugins.
+
+---
+
+## 4. State Mirror (`voxcord-state`)
+
+Because Phoenix lacks inspectable JS Flux stores like Electron/Vencord, `voxcord-state` provides a fast, read-only state mirror for plugins.
+
+### 4.1 Mirrored Entities
+
+| Store | Primary Key | Populated From | Storage Strategy |
 |---|---|---|---|
-| `messages` | `(channel_id, message_id)` | `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `GET /channels/:id/messages` | In-Memory LRU (z. B. 20.000 Nachrichten) + optional SQLite (`state.db`) für `MessageLogger` |
-| `users` | `user_id` | `READY`, `GUILD_CREATE`, `MESSAGE_CREATE`, `USER_UPDATE` | In-Memory HashMap / LRU |
-| `channels` | `channel_id` | `READY`, `GUILD_CREATE`, `CHANNEL_*` | In-Memory HashMap |
-| `guilds` | `guild_id` | `READY`, `GUILD_*` | In-Memory HashMap |
-| `voice_states` | `(guild_id, user_id)` | `VOICE_STATE_UPDATE` | In-Memory HashMap |
-| `current_user` | — | `READY` (ohne sensible Felder wie E-Mail/Telefon/Token) | In-Memory |
+| `messages` | `(channel_id, message_id)` | `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `GET /channels/:id/messages` | In-memory LRU (e.g., 20,000 messages) + optional SQLite (`state.db`) for `MessageLogger` |
+| `users` | `user_id` | `READY`, `GUILD_CREATE`, `MESSAGE_CREATE`, `USER_UPDATE` | In-memory HashMap / LRU |
+| `channels` | `channel_id` | `READY`, `GUILD_CREATE`, `CHANNEL_*` | In-memory HashMap |
+| `guilds` | `guild_id` | `READY`, `GUILD_*` | In-memory HashMap |
+| `voice_states` | `(guild_id, user_id)` | `VOICE_STATE_UPDATE` | In-memory HashMap |
+| `current_user` | — | `READY` (stripped of sensitive fields like email/phone/token) | In-memory |
 
-### 4.2 Snowflakes & Datentypen
-- Alle Discord-IDs (Snowflakes) werden in Rust als `u64` gespeichert und an der JS-Bridge **strikt als `string`** übergeben (verhindert Präzisionsverlust bei >53 Bit).
-- Speicherlimit: Konfigurierbare Obergrenze (Standard: max. 64 MB RAM für den State-Mirror, optionale SQLite-Retention z. B. 30 Tage für gelöschte Nachrichten).
+### 4.2 Snowflakes & Memory Bounds
+- All Discord Snowflake IDs are stored as `u64` in Rust and exposed strictly as **strings** to JavaScript.
+- Bounded memory budget: configurable cap (default: 64 MB RAM for the in-memory mirror, optional 30-day SQLite retention for deleted message logs).
 
-### 4.3 Zukunft (Phase 2/3): Optionales Read-Only-Anzapfen lokaler Phoenix-DBs
-In den Binary-Strings wurden `rusqlite-0.40.2` und `rusty-leveldb-4.0.2` gefunden. Sollten ältere Nachrichten oder Einstellungen lokal unverschlüsselt in Phoenix' Cache-DB liegen, kann `voxcord-state` perspektivisch einen optionalen Read-Only-Adapter ergänzen — die Primärquelle bleibt aber der update-stabile Protokoll-Mirror.
+### 4.3 Future Enhancement (Phase 2/3): Optional Read-Only Local DB Adapters
+Strings show `rusqlite-0.40.2` and `rusty-leveldb-4.0.2` inside Phoenix. If historical messages or settings are stored unencrypted in local cache DBs, `voxcord-state` may add an optional read-only adapter — while keeping the protocol-driven state mirror as the primary update-stable source of truth.
 
 ---
 
-## 5. Kern-Plugins auf Schicht 1 (MVP — Phase 1)
+## 5. Core Layer 1 Plugins (Phase 1 MVP)
 
-| Plugin | Mechanismus auf Schicht 1 |
+| Plugin | Layer 1 Mechanism |
 |---|---|
-| **`NoTrack`** | Blockiert `/science`, `/metrics`, Sentry & `errmon` |
-| **`MessageLogger`** | Fängt `MESSAGE_DELETE` / `MESSAGE_UPDATE` ab, liest Original aus `voxcord-state` und schreibt Event um / speichert Edit-Historie |
-| **`SilentTyping`** | Droppt ausgehendes `POST /channels/:id/typing` mit lokalem `204` |
-| **`Experiments`** | Schaltet Client-Experimente / Dev-Flags in den geladenen Experiment-Payloads frei |
-| **`ClientThemeUnlock`** | Aktiviert Discords bereits eingebaute `client_theme` / `custom_user_theme`-Flags lokal im Client-State (sofortiges Basis-Theming noch vor Phase 2) |
+| **`NoTrack`** | Blocks `/science`, `/metrics`, Sentry & `errmon` |
+| **`MessageLogger`** | Intercepts `MESSAGE_DELETE` / `MESSAGE_UPDATE`, retrieves original content from `voxcord-state`, rewrites event / stores edit history |
+| **`SilentTyping`** | Drops outgoing `POST /channels/:id/typing` with local `204` |
+| **`Experiments`** | Enables client experiment/dev flags in experiment configuration payloads |
+| **`ClientThemeUnlock`** | Locally unlocks Discord's built-in `client_theme` / `custom_user_theme` flags (immediate baseline theming ahead of Phase 2) |

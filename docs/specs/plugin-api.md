@@ -1,36 +1,36 @@
-# Spezifikation: Plugin-Runtime, Manifest & `@voxcord/types` API
+# Specification: Plugin Runtime, Manifest & `@voxcord/types` API
 
-**Crates / Pakete:** `voxcord-js`, `@voxcord/types`, `@voxcord/cli`  
-**Engine:** QuickJS (via `rquickjs` auf dediziertem Worker-Thread)
-
----
-
-## 1. Designziele der Plugin-Plattform
-
-1. **Vertraut für Vencord-Entwickler:** TypeScript-First, deklarative `definePlugin(...)`-API, typisierte Settings.
-2. **Kein Node.js beim Endnutzer nötig:** Fertige Plugins werden als kompakte `.vxplugin`-Archive (Manifest + vor-gebundeltes ESM-JavaScript) verteilt. Für lokale Entwicklung im `plugins/dev/`-Ordner kann optional ein eingebetteter Rust-TS-Transpiler (`oxc_transformer`) genutzt werden.
-3. **Striktes Sandboxing:** Kein ungefragter Dateisystem-, Shell-, Speicher- oder Netzwerkzugriff; kein Zugriff auf Discords Auth-Token.
-4. **Update-Stabilität:** Plugins sprechen niemals direkt mit Phoenix-Interna oder GPUI-Pointern, sondern ausschließlich mit den versionierten Voxcord-APIs.
+**Crates / Packages:** `voxcord-js`, `@voxcord/types`, `@voxcord/cli`  
+**Engine:** QuickJS (via `rquickjs` on a dedicated worker thread)
 
 ---
 
-## 2. Paketformat & `manifest.json`
+## 1. Plugin Platform Design Goals
 
-Ein Plugin-Paket (`.vxplugin`, ZIP-Format oder entpacktes Verzeichnis unter `plugins/dev/<id>/`) enthält:
+1. **Familiar to Vencord Developers:** TypeScript-first, declarative `definePlugin(...)` API, strongly typed settings.
+2. **Zero Node.js Requirement for End Users:** Published plugins ship as self-contained `.vxplugin` archives (manifest + pre-bundled ESM JavaScript). For local development in `plugins/dev/`, an optional embedded Rust TS transpiler (`oxc_transformer`) can transpile TypeScript on the fly.
+3. **Strict Sandboxing:** No ambient filesystem, shell, raw memory, or unrestricted network access; zero access to Discord auth tokens.
+4. **Update Stability:** Plugins never touch Phoenix internals or raw GPUI pointers — they interact exclusively with Voxcord's versioned APIs.
+
+---
+
+## 2. Package Format & `manifest.json`
+
+A plugin package (`.vxplugin` ZIP archive or unpacked directory under `plugins/dev/<id>/`) contains:
 ```text
 my-plugin/
-├── manifest.json     # Metadaten & angeforderte Berechtigungen
-└── index.js          # Gebundelter ESM-Entrypoint (ES2022, kein Node-API)
+├── manifest.json     # Metadata & requested capabilities
+└── index.js          # Bundled ESM entrypoint (ES2022, no Node APIs)
 ```
 
-### Schema `manifest.json`
+### `manifest.json` Schema
 ```json
 {
   "schemaVersion": 1,
   "id": "dev.voxcord.message-logger",
   "name": "MessageLogger",
   "version": "1.0.0",
-  "description": "Behält gelöschte und bearbeitete Nachrichten lokal sichtbar.",
+  "description": "Keeps deleted and edited messages visible locally.",
   "authors": [{ "name": "Voxcord Team", "url": "https://github.com/..." }],
   "license": "GPL-3.0",
   "minVoxcordVersion": "0.1.0",
@@ -45,41 +45,41 @@ my-plugin/
 }
 ```
 
-### Capability-Modell (Berechtigungen)
-Die UI zeigt Nutzern beim Aktivieren eines Plugins klar an, welche Berechtigungen es anfordert. Nicht deklarierte APIs werfen in der Runtime sofort einen `PermissionError`:
+### Capability Model (Permissions)
+Before enabling a plugin, `voxcord-ui` clearly displays every requested capability. Calling any undeclared API immediately throws a `PermissionError`:
 
-| Capability | Erlaubte Operation | Risikostufe |
+| Capability | Permitted Operations | Risk Level |
 |---|---|---|
-| `gateway:read` | Eingehende/ausgehende Gateway-Events lesend beobachten | Niedrig |
-| `gateway:modify` | Gateway-Events verwerfen, umschreiben oder lokal injizieren | Mittel |
-| `http:intercept` | Erlaubte Discord-REST-Requests abfangen (ohne `/auth`, `/billing`, `/mfa`) | Mittel |
-| `state:messages` / `state:users` / `state:guilds` | Lesender Zugriff auf `voxcord-state` | Niedrig |
-| `storage` | Isolierter Key-Value-Speicher (Quota: z. B. 10 MB pro Plugin) | Niedrig |
-| `theme:override` | Dynamische Mana-Token-Overrides setzen | Niedrig |
-| `ui:slots` | Deklarative Kontextmenü-/Chatbar-/Badge-Slots registrieren (ab Phase 3) | Niedrig |
-| `network:external` | `ctx.net.fetch(...)` **nur** auf explizit in `allowedExternalHosts` gelistete HTTPS-Domains (z. B. `api.deepl.com` für Übersetzungs-Plugin) | Hoch (Warnhinweis in UI) |
+| `gateway:read` | Observe incoming/outgoing Gateway events read-only | Low |
+| `gateway:modify` | Drop, rewrite, or locally inject Gateway events | Medium |
+| `http:intercept` | Intercept permitted Discord REST routes (excluding `/auth`, `/billing`, `/mfa`) | Medium |
+| `state:messages` / `state:users` / `state:guilds` | Read-only access to `voxcord-state` | Low |
+| `storage` | Isolated key-value storage (quota: e.g., 10 MB per plugin) | Low |
+| `theme:override` | Set dynamic Mana token overrides | Low |
+| `ui:slots` | Register declarative context menu / chat bar / badge slots (Phase 3+) | Low |
+| `network:external` | `ctx.net.fetch(...)` **only** to HTTPS domains explicitly listed in `allowedExternalHosts` (e.g., `api.deepl.com` for a translation plugin) | High (warning in UI) |
 
 ---
 
-## 3. Runtime-Umgebung (`voxcord-js` / QuickJS)
+## 3. Runtime Environment (`voxcord-js` / QuickJS)
 
-QuickJS bringt von Haus aus nur den reinen ECMAScript-Standard mit. `voxcord-js` stellt eine minimalistische, kontrollierte Standardumgebung bereit:
+QuickJS ships with pure ECMAScript only. `voxcord-js` exposes a minimal, controlled standard library:
 
-- **Vorhanden:** ES2022+ (inkl. `BigInt`, `Promise`, `Map`, `Set`), `TextEncoder`/`TextDecoder`, `URL`, `console` (routed in `voxcord` Logs mit Plugin-Tag und Token-Redaction), `setTimeout`/`clearTimeout`/`setInterval` (an den Plugin-Lifecycle gebunden — werden bei `stop()` automatisch aufgeräumt).
-- **Bewusst NICHT vorhanden:** `eval` / `new Function` (deaktiviert zur Sicherheit), unbeschränktes `fetch`, `fs`, `child_process`, `process.env`, rohe FFI-Pointer.
+- **Provided:** ES2022+ (`BigInt`, `Promise`, `Map`, `Set`), `TextEncoder`/`TextDecoder`, `URL`, `console` (routed to Voxcord logs tagged with plugin ID and token-redacted), `setTimeout`/`clearTimeout`/`setInterval` (lifecycle-bound and auto-cleared on `stop()`).
+- **Explicitly Omitted:** `eval` / `new Function` (disabled for security), unrestricted `fetch`, `fs`, `child_process`, `process.env`, raw FFI pointers.
 
-### Threading, Ressourcen-Limits & Watchdog
-- **Ein dedizierter Worker-Thread** (oder pro-Plugin-Isolate bei Bedarf) betreibt die QuickJS-Runtime.
-- **Memory-Limit:** Standard `32 MiB` Heap pro Plugin-Kontext (konfigurierbar).
-- **Synchrones Interception-Budget:** Jeder `gateway.intercept`- oder `http.intercept`-Callback hat ein hartes Ausführungsbudget von **`25 ms`** (durch QuickJS `interrupt_handler` erzwungen).
-  - Überschreitet ein Plugin das Limit, wird der Aufruf abgebrochen, das Original-Event unverändert durchgereicht und ein `plugin.fault`-Event geloggt.
-  - Nach 5 Timeouts/Exceptions innerhalb von 60 Sekunden wird das Plugin automatisch pausiert (**Circuit Breaker**), damit Discord flüssig bleibt.
+### Threading, Resource Limits & Watchdog
+- **Dedicated worker thread** runs the QuickJS runtime isolated from Phoenix's UI and network threads.
+- **Memory limit:** Default `32 MiB` heap per plugin context (configurable).
+- **Synchronous interception budget:** Each `gateway.intercept` or `http.intercept` callback has a hard **`25 ms`** execution budget enforced via QuickJS's `interrupt_handler`.
+  - If a plugin exceeds the budget, execution is interrupted, the original event passes through untouched, and a `plugin.fault` event is logged.
+  - Five timeouts or uncaught exceptions within 60 seconds trip an automatic **circuit breaker** that pauses the plugin so Discord stays responsive.
 
 ---
 
-## 4. TypeScript-API (`@voxcord/types`)
+## 4. TypeScript API (`@voxcord/types`)
 
-### Vollständiges Beispiel (`MessageLogger`)
+### Complete Example (`MessageLogger`)
 ```ts
 import { definePlugin } from "@voxcord/types";
 
@@ -88,12 +88,12 @@ export default definePlugin({
     ignoreBots: {
       type: "boolean",
       default: true,
-      label: "Bot-Nachrichten ignorieren",
+      label: "Ignore bot messages",
     },
     deletedPrefix: {
       type: "string",
-      default: "[Gelöscht] ",
-      label: "Präfix für gelöschte Nachrichten",
+      default: "[Deleted] ",
+      label: "Prefix for deleted messages",
     },
   },
 
@@ -110,33 +110,33 @@ export default definePlugin({
       });
     });
 
-    ctx.logger.info("MessageLogger aktiv");
+    ctx.logger.info("MessageLogger active");
   },
 
   stop() {
-    // Alle über ctx.* registrierten Listener, Timer und UI-Slots werden automatisch deregistriert
+    // All listeners, timers, and UI slots registered via ctx.* are cleaned up automatically
   },
 });
 ```
 
-### Kern-Namespaces auf `PluginContext` (`ctx`)
-- `ctx.settings`: `get(key)`, `set(key, val)`, `onChange(key, cb)` — typisiert aus der `settings`-Definition.
-- `ctx.storage`: Asynchroner, isolierter Key-Value-Speicher (`get`, `set`, `delete`, `keys`).
+### Core `PluginContext` (`ctx`) Namespaces
+- `ctx.settings`: `get(key)`, `set(key, val)`, `onChange(key, cb)` — strongly typed from the `settings` schema.
+- `ctx.storage`: Asynchronous isolated key-value storage (`get`, `set`, `delete`, `keys`).
 - `ctx.gateway`:
-  - `on(eventName, handler)` (nur lesend, `gateway:read`)
+  - `on(eventName, handler)` (read-only, `gateway:read`)
   - `intercept(eventName, handler)` (`action.pass()`, `action.drop()`, `action.modify(patch)`, `action.replaceWith(newType, payload)`)
 - `ctx.http`:
   - `intercept(method, pathPattern, handler)` (`action.pass()`, `action.respond(status, body)`, `action.modifyRequest(...)`, `action.modifyResponse(...)`)
-- `ctx.state`: Read-Only-Zugriff auf `voxcord-state` (`messages`, `users`, `channels`, `guilds`, `voiceStates`, `currentUser`). Alle Snowflake-IDs sind **Strings**.
-- `ctx.theme` (ab Phase 2): `setTokens(map)`, `clearTokens()`.
-- `ctx.ui` (ab Phase 3): `registerContextMenuItem(...)`, `registerChatBarButton(...)`, `registerBadge(...)`.
-- `ctx.net` (nur mit `network:external`): `fetch(url, init)` mit Host-Allowlist-Prüfung.
-- `ctx.logger`: `debug`, `info`, `warn`, `error` (automatisch mit Plugin-ID getaggt und token-redigiert).
+- `ctx.state`: Read-only access to `voxcord-state` (`messages`, `users`, `channels`, `guilds`, `voiceStates`, `currentUser`). All Snowflake IDs are **strings**.
+- `ctx.theme` (Phase 2+): `setTokens(map)`, `clearTokens()`.
+- `ctx.ui` (Phase 3+): `registerContextMenuItem(...)`, `registerChatBarButton(...)`, `registerBadge(...)`.
+- `ctx.net` (`network:external` only): `fetch(url, init)` enforced against `allowedExternalHosts`.
+- `ctx.logger`: `debug`, `info`, `warn`, `error` (automatically tagged with plugin ID and token-redacted).
 
 ---
 
-## 5. Entwickler-Workflow (`@voxcord/cli`)
+## 5. Developer Workflow (`@voxcord/cli`)
 
-1. `voxcord-cli init my-plugin` → erzeugt Projekt aus `sdk/template/` mit TypeScript-Config, `manifest.json` und `@voxcord/types`.
-2. `voxcord-cli dev` → baut bei jedem Speichern nach `Voxcord/plugins/dev/my-plugin/` und triggert per IPC einen Hot-Reload in `voxcord-js` (ohne Discord-Neustart).
-3. `voxcord-cli pack` → validiert Manifest, prüft auf verbotene APIs/Host-Regeln und erzeugt ein signierbares `.vxplugin`-Archiv.
+1. `voxcord-cli init my-plugin` → scaffolds a project from `sdk/template/` with TypeScript config, `manifest.json`, and `@voxcord/types`.
+2. `voxcord-cli dev` → rebuilds on save into `Voxcord/plugins/dev/my-plugin/` and triggers a live hot reload via IPC (no Discord restart needed).
+3. `voxcord-cli pack` → validates the manifest, checks for forbidden APIs/host rules, and produces a distributable `.vxplugin` archive.

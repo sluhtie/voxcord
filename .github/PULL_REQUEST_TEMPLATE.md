@@ -1,19 +1,19 @@
-## Beschreibung
+## Summary
 
-<!-- Beschreibe kurz, was dieser Pull Request ändert und warum. -->
+<!-- Briefly describe what this pull request changes and why. -->
 
-## Art der Änderung
+## Type of Change
 
-- [ ] Dokumentation / Spezifikation (`docs/`)
-- [ ] Phase-0 Recon / Analyse (`docs/recon/`)
-- [ ] Bugfix
-- [ ] Neues Feature / Plugin
-- [ ] Sicherheit / Stabilität / CI
+- [ ] Documentation / Specification (`docs/`)
+- [ ] Phase 0 Recon / Analysis (`docs/recon/`)
+- [ ] Bug fix
+- [ ] Feature / Plugin
+- [ ] Security / Stability / CI
 
-## Checkliste
+## Checklist
 
-- [ ] Keine Discord-Binaries, Assets oder proprietären Dateien enthalten
-- [ ] Keine Selfbot- oder Automatisierungs-Features
-- [ ] Token-/PII-Redaction und Capability-Grenzen bleiben gewahrt
-- [ ] Relevante Dokumentation unter `docs/` wurde aktualisiert
-- [ ] Änderungen sind GPL-3.0-kompatibel
+- [ ] No Discord binaries, assets, or proprietary files included
+- [ ] No selfbot or user-automation features introduced
+- [ ] Token/PII redaction and capability boundaries are preserved
+- [ ] Relevant documentation under `docs/` has been updated
+- [ ] Changes are compatible with GPL-3.0

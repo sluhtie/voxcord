@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Sicherheitslücke privat melden
+  - name: Report a security vulnerability privately
     url: https://github.com/sluhtie/voxcord/security/advisories/new
-    about: Bitte melde Token-Leaks, Sandbox-Escapes oder Offset-Sicherheitslücken niemals öffentlich.
-  - name: Architektur- & Entwicklungsplan lesen
+    about: Never disclose token leaks, sandbox escapes, or offset security issues publicly.
+  - name: Read the architecture & development plan
     url: https://github.com/sluhtie/voxcord/blob/main/docs/PLAN.md
-    about: Übersicht zu Architektur, Phasenplan und aktuellen Zielen.
+    about: Overview of the architecture, roadmap, and current project goals.

@@ -1,51 +1,51 @@
-# Geplante CI/CD- & Automatisierungs-Workflows (GitHub Actions)
+# Planned CI/CD & Automation Workflows (GitHub Actions)
 
-> **Status:** Planungsdokument (Phase 0). Die eigentlichen Workflow-Dateien unter `.github/workflows/` werden schrittweise ab Phase 1 (sobald Cargo-Workspace & SDK existieren) aktiviert.
+> **Status:** Planning document (Phase 0). Workflow files under `.github/workflows/` will be enabled incrementally starting in Phase 1 once the Cargo workspace and SDK are in place.
 
 ---
 
-## 1. Übersicht der geplanten Workflows
+## 1. Planned Workflow Overview
 
-| Workflow-Datei | Trigger | Ziel | Einführung |
+| Workflow File | Trigger | Purpose | Rollout |
 |---|---|---|---|
-| `docs-check.yml` | Push / PR auf `docs/**`, `README.md` | Markdown-Linting & Prüfung auf defekte interne Links | Phase 0 / 1 |
-| `ci.yml` | Push / PR auf `main` | Rust-Build, `clippy`, `rustfmt`, Unit- & Mock-Discord-Tests auf **macOS ARM64** & **Windows x64** (+ Linux); TypeScript-Typecheck für `sdk/` & `plugins/` | Phase 1 |
-| `security-audit.yml` | Wöchentlich + PR auf `Cargo.lock` / `package-lock.json` | `cargo-audit`, `cargo-deny` (GPL-3.0-Lizenzkompatibilität!), Secret-Scanning, Check gegen versehentlich eingecheckte Discord-Binaries | Phase 1 |
-| `release.yml` | Git-Tag `v*` | Cross-Platform-Release-Builds (macOS ARM64 `.dmg`/`.tar.gz`, Windows x64 `.zip`/Installer, Linux `.tar.gz`), SHA-256-Checksums & GitHub Release | Phase 1 / 2 |
-| `offset-pipeline.yml` | Geplant (alle 6–12 Std.) + manuell | Prüft auf neue Phoenix-Builds (Stable/PTB/Canary), führt `tools/sigscan` aus, validiert Signaturen, signiert `offsets.json` via **Ed25519** (geschütztes Environment Secret) und veröffentlicht Updates | Phase 4 |
+| `docs-check.yml` | Push / PR on `docs/**`, `README.md` | Markdown linting & broken internal link verification | Phase 0 / 1 |
+| `ci.yml` | Push / PR on `main` | Rust build, `clippy`, `rustfmt`, unit & `voxcord-mock-discord` tests on **macOS ARM64** & **Windows x64** (+ Linux); TypeScript typecheck for `sdk/` & `plugins/` | Phase 1 |
+| `security-audit.yml` | Weekly + PR on `Cargo.lock` / `package-lock.json` | `cargo-audit`, `cargo-deny` (GPL-3.0 license compliance), secret scanning, guard against accidentally committed Discord binaries | Phase 1 |
+| `release.yml` | Git tag `v*` | Cross-platform release builds (macOS ARM64 `.dmg`/`.tar.gz`, Windows x64 `.zip`/installer, Linux `.tar.gz`), SHA-256 checksums & GitHub Releases | Phase 1 / 2 |
+| `offset-pipeline.yml` | Scheduled (every 6–12h) + manual | Checks for new Phoenix builds (Stable/PTB/Canary), runs `tools/sigscan`, validates unique hits, signs `offsets.json` via **Ed25519** (protected environment secret), and publishes updates | Phase 4 |
 
 ---
 
-## 2. Detailliertes Design der Kern-Workflows
+## 2. Core Workflow Designs
 
-### 2.1 `ci.yml` — Cross-Platform Core CI (macOS & Windows parallel)
-- **Runner-Matrix:**
+### 2.1 `ci.yml` — Cross-Platform Core CI (macOS & Windows in Parallel)
+- **Runner Matrix:**
   - `macos-15` (ARM64 / Apple Silicon)
   - `windows-latest` (x64)
-  - `ubuntu-latest` (x64, für plattformunabhängige Crates & Linux-Kompatibilität)
-- **Schritte:**
+  - `ubuntu-latest` (x64, for platform-independent crates & Linux compatibility)
+- **Steps:**
   1. `cargo fmt --all -- --check`
   2. `cargo clippy --workspace --all-targets -- -D warnings`
-  3. `cargo test --workspace` (inkl. `voxcord-mock-discord` Integrations-Suite für `zlib`/`zstd`, ETF/JSON, `resume_gateway_url`, `NoTrack`, QuickJS-Capabilities & Timeouts)
-  4. Synthetischer Hook-/Sigscan-Test gegen kleine mitkompilierte Test-Binaries (auf macOS ARM64 & Windows x64)
-  5. `sdk/` & `plugins/`: TypeScript-Check + `.vxplugin`-Bundle-Test
+  3. `cargo test --workspace` (including the `voxcord-mock-discord` integration suite covering `zlib`/`zstd`, ETF/JSON, `resume_gateway_url`, `NoTrack`, QuickJS capabilities, and 25 ms timeouts)
+  4. Synthetic hook/sigscan tests against tiny compiled Rust test binaries (macOS ARM64 & Windows x64)
+  5. `sdk/` & `plugins/`: TypeScript typecheck + `.vxplugin` bundle verification
 
-### 2.2 `security-audit.yml` — Hygiene & Supply-Chain-Schutz
-- **`cargo-deny`:** Prüft Abhängigkeiten auf bekannte CVEs und **GPL-3.0-Lizenzkompatibilität**.
-- **Binary-Guard:** Schlägt fehl, falls versehentlich große Binärdateien oder Discord-Artefakte (`.exe`, `.dll`, `.dylib`, `.app`, `.asar`) in einem PR auftauchen.
-- **Redaction-Test-Gate:** Stellt sicher, dass die Token-/PII-Redaction-Tests in `voxcord-net` und `voxcord-js` niemals übersprungen werden.
+### 2.2 `security-audit.yml` — Supply-Chain & Hygiene Guardrails
+- **`cargo-deny`:** Audits dependencies for known CVEs and **GPL-3.0 license compatibility**.
+- **Binary Guard:** Fails any PR that accidentally adds large binaries or Discord artifacts (`.exe`, `.dll`, `.dylib`, `.app`, `.asar`).
+- **Redaction Gate:** Verifies that token/PII redaction tests in `voxcord-net` and `voxcord-js` run and pass.
 
-### 2.3 `offset-pipeline.yml` — Automatisierte Offset-CI (Phase 4)
-Die Offset-CI ist die langfristige Lebensversicherung für Schicht 2 bei häufigen Phoenix-Updates:
-1. **Erkennung:** Prüft Discord-Update-Metadaten auf neue Phoenix-Build-Nummern (`stable`, `ptb`, `canary`, macOS + Windows).
-2. **Analyse:** Führt `tools/sigscan` isoliert im Runner aus (Discord-Binaries werden **niemals** als CI-Artefakt gespeichert oder hochgeladen — nur die extrahierten RVAs und kurzen Byte-Signaturen!).
-3. **Verifikation:** Prüft, dass jede Signatur exakt `1` Treffer liefert und innerhalb gültiger Sektionsgrenzen liegt.
-4. **Signatur & Publish:** Ein geschütztes GitHub-Deployment-Environment signiert `offsets.json` mit dem **Ed25519-Private-Key** (`offsets.json.sig`) und veröffentlicht die Datei (z. B. über GitHub Releases / CDN-Branch).
+### 2.3 `offset-pipeline.yml` — Automated Offset CI (Phase 4)
+The offset pipeline keeps Layer 2 alive across Phoenix's rapid release cadence:
+1. **Detection:** Polls Discord update metadata for new Phoenix builds (`stable`, `ptb`, `canary`, macOS + Windows).
+2. **Analysis:** Runs `tools/sigscan` in an ephemeral runner (Discord binaries are **never** cached or uploaded as CI artifacts — only extracted RVAs and short byte signatures are kept).
+3. **Verification:** Confirms every target signature produces exactly `1` match within valid binary sections.
+4. **Signing & Publish:** A protected GitHub deployment environment signs `offsets.json` with the **Ed25519 private key** (`offsets.json.sig`) and publishes the signed bundle.
 
 ---
 
-## 3. Branch-Protection-Empfehlung (sobald das Repo öffentlich wird)
+## 3. Branch Protection Recommendations (When Public)
 
-- `main` schützen: PRs erforderlich, Force-Push deaktiviert.
-- Required Status Checks: `docs-check`, `ci (macos-15)`, `ci (windows-latest)`, `security-audit`.
-- GitHub Private Vulnerability Reporting & Dependabot Alerts aktivieren.
+- Protect `main`: require PR reviews, disallow force pushes.
+- Required status checks: `docs-check`, `ci (macos-15)`, `ci (windows-latest)`, `security-audit`.
+- Enable GitHub Private Vulnerability Reporting and Dependabot alerts.

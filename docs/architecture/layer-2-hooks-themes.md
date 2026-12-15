@@ -1,54 +1,54 @@
-# Schicht 2: Native Hooks, Signatur-Scanning & Theme-Engine
+# Layer 2: Native Hooks, Signature Scanning & Theme Engine
 
 **Crates:** `voxcord-core`, `voxcord-theme`, `tools/sigscan`  
-**Verantwortung:** Build-spezifische Eingriffe in Phoenix (Mana-Theme-Tokens, später native GPUI-UI-Integration) — maximal robust gegenüber Rust-Compiler-Änderungen und abgesichert gegen manipulierte Offsets.
+**Responsibility:** Build-specific native hooks into Phoenix (Mana theme tokens and later native GPUI UI slots) — engineered to minimize fragility under Rust's unstable ABI and protected against untrusted offsets.
 
 ---
 
-## 1. Realitätscheck: Warum klassische C-Hooks bei Rust brechen
+## 1. Reality Check: Why Naive C Hooking Breaks on Rust Binaries
 
-Discord Phoenix ist eine statisch gelinkte, vollständig gestrippte Rust-Binary (~340 MB). Das hat direkte Konsequenzen für das Hook-Design:
+Discord Phoenix is a statically linked, fully stripped Rust binary (~340 MB). Two Rust compiler properties dictate our hooking architecture:
 
-1. **Instabile `extern "Rust"` Calling Convention:** Der Rust-Compiler darf Funktionsparameter in beliebige Register packen, Struct-Felder umsortieren (kein `#[repr(C)]`), Zero-Sized Types wegoptimieren und Funktionen aggressiv inlinen oder monomorphisieren.
-2. **Kein blindes `extern "C"`-Casten:** Wer eine interne Rust-Funktion als `extern "C" fn(...)` hookt, riskiert Register-Korruption und zufällige Abstürze beim nächsten `rustc`-Update.
+1. **Unstable `extern "Rust"` Calling Convention:** `rustc` is free to assign arbitrary registers to arguments, reorder struct fields (unless `#[repr(C)]`), eliminate zero-sized types, and aggressively inline or monomorphize functions across builds.
+2. **No Blind `extern "C"` Casts:** Casting an internal Rust function to `extern "C" fn(...)` risks register corruption and hard-to-diagnose crashes after any compiler upgrade.
 
-### Voxcords Hook-Hierarchie (von stabil nach fragil)
+### Voxcord Hook Hierarchy (Most Stable to Least Stable)
 
-| Priorität | Technik | Stabilität | Typischer Einsatz in Voxcord |
+| Priority | Technique | Stability | Typical Use in Voxcord |
 |---|---|---|---|
-| **1 (Bevorzugt)** | **Data-Patch / Global-State-Override** | Hoch | Mana-Farbpaletten / Token-Tabellen im Speicher direkt überschreiben (kein Code-Trampolin im Render-Hotpath!) |
-| **2** | **FFI- / C-ABI- & OS-Framework-Hooks** | Hoch | Schnittstellen zu `libdiscord_media_core.dylib`, System-APIs, CEF, Metal/Win32 |
-| **3** | **VTable- / Trait-Object-Hooks** | Mittel | GPUI `View` / `Element` Trait-VTables (gut über Typnamen-Strings auffindbar) |
-| **4 (Letztes Mittel)** | **Register-bewusster Inline-/Mid-Function-Hook** | Niedrig | Nur wenn kein Data- oder VTable-Anker existiert; Register-Layout wird explizit in `offsets.json` hinterlegt |
+| **1 (Preferred)** | **Data Patch / Global State Override** | High | Overwriting Mana color palettes / token tables directly in memory (zero code-trampoline overhead in the render hot path) |
+| **2** | **FFI / C-ABI & OS Framework Hooks** | High | Boundaries into `libdiscord_media_core.dylib`, system frameworks, CEF, Metal/Win32 |
+| **3** | **VTable / Trait-Object Hooks** | Medium | GPUI `View` / `Element` trait vtables (discoverable via retained Rust type-name strings) |
+| **4 (Last Resort)** | **Register-Aware Inline / Mid-Function Hook** | Low | Used only when no data or vtable anchor exists; exact register mapping stored in `offsets.json` |
 
 ---
 
-## 2. Plattform-Details für das Hook-Backend
+## 2. Platform Hook Backends
 
-| Plattform / Arch | Besonderheiten | Geplantes Backend |
+| Platform / Arch | Platform Constraints | Planned Backend |
 |---|---|---|
-| **macOS ARM64 (Apple Silicon)** | Fixe 4-Byte-Instruktionen; strenge W^X-Seiten (`vm_protect` / `mach_vm_remap` für Code-Pages); `sys_icache_invalidate` nach Patch; ggf. Pointer Authentication (PAC) | **Frida Gum** (`frida-gum` static lib) oder eigene minimalistische ARM64-Trampolin-Engine (Evaluation in `Exp 0.4`) |
-| **Windows x64** | Variable Instruktionslänge (x86_64); RIP-relative Instruktionen müssen beim Relokieren ins Trampolin umgeschrieben werden; `VirtualProtect` + `FlushInstructionCache` | **Frida Gum** oder `retour` / `minhook`-Klasse (einheitliche API über `frida-gum` spart doppelte Disassembler-Wartung) |
+| **macOS ARM64 (Apple Silicon)** | Fixed 4-byte instructions; strict W^X enforcement (`vm_protect` / `mach_vm_remap` for code pages); `sys_icache_invalidate` after patching; potential Pointer Authentication (PAC) | **Frida Gum** (`frida-gum` static lib) or minimal custom ARM64 trampoline engine (evaluated in `Exp 0.4`) |
+| **Windows x64** | Variable-length x86_64 instructions; RIP-relative instructions must be relocated into trampolines; `VirtualProtect` + `FlushInstructionCache` | **Frida Gum** or `retour`/`minhook`-class library (sharing `frida-gum` avoids maintaining two instruction relocators) |
 
-> **Empfehlung:** `frida-gum` (als statisch gelinkte C-Bibliothek, **ohne** den Frida-Server/Gadget-Overhead) bietet produktionserprobtes ARM64- und x86_64-Relocating, `Interceptor` + `Stalker`-Grundlagen und löst die schwierigsten Instruktions-Relokations-Edgecases auf beiden Zielplattformen einheitlich. Entscheidung nach `Exp 0.4`.
-
----
-
-## 3. Automatisches Signatur-Scanning (`tools/sigscan`)
-
-Trotz Stripping enthält Phoenix ~5.500 First-Party `.rs`-Dateipfade (`ld_desktop_src/misc/incubator/libdiscord/...`), Rust-Typnamen (`gpui::view::ViewElement<...>`) und Mana-Token-Strings.
-
-### Ablauf der Offline-Analyse (`tools/sigscan`)
-1. **String-Anker suchen:** Z. B. Pfade aus `mana-gpui-tokens/src/...` oder Typnamen wie `discord_desktop_user_settings::nav::settings::...`.
-2. **XRefs auflösen:** Alle Referenzen aus `.text` / `__TEXT,__text` auf diese Strings bestimmen (auf ARM64: `ADRP` + `ADD` Paare; auf x64: `LEA reg, [rip + disp32]`).
-3. **Funktionsgrenzen bestimmen:** Über Exception-/Unwind-Tabellen (`.pdata` auf Windows PE, `__eh_frame` / `__unwind_info` auf macOS Mach-O) exakt Start- und Endadresse der Funktion ermitteln.
-4. **Signatur generieren:** Eindeutige Byte-Signatur mit Wildcards (`??`) für relative Sprung-/Daten-Offsets extrahieren und gegen die gesamte Binary auf **Eindeutigkeit (genau 1 Treffer)** prüfen.
+> **Recommendation:** Statically linking `frida-gum` (without Frida Server/Gadget overhead) provides battle-tested ARM64 and x86_64 instruction relocation under a unified API across both initial target platforms. Final selection occurs in `Exp 0.4`.
 
 ---
 
-## 4. Signierte Offset-Datenbank (`offsets.json`)
+## 3. Automated Signature Scanning (`tools/sigscan`)
 
-Eine ungeprüfte Remote-`offsets.json` wäre eine kritische Sicherheitslücke (Remote Code Execution durch manipulierte Patch-Adressen). Deshalb gelten strenge Regeln:
+Despite symbol stripping, Phoenix retains ~5,500 first-party `.rs` source paths (`ld_desktop_src/misc/incubator/libdiscord/...`), Rust type names (`gpui::view::ViewElement<...>`), and Mana token strings.
+
+### Offline Analysis Pipeline (`tools/sigscan`)
+1. **Locate String Anchors:** Find strings originating from `mana-gpui-tokens/src/...` or type names such as `discord_desktop_user_settings::nav::settings::...`.
+2. **Resolve Code XRefs:** Find all `.text` / `__TEXT,__text` instructions referencing those strings (ARM64 `ADRP`+`ADD` pairs; x64 `LEA reg, [rip + disp32]`).
+3. **Determine Function Boundaries:** Use unwind metadata (`.pdata` on Windows PE; `__eh_frame` / `__unwind_info` on macOS Mach-O) to find exact function start and end addresses.
+4. **Generate Verified Signatures:** Extract wildcarded byte patterns (`??` for relative displacements) and confirm **uniqueness (exactly 1 match)** across the entire binary.
+
+---
+
+## 4. Signed Offset Database (`offsets.json`)
+
+Loading unsigned remote offsets and patching machine code is a severe **Remote Code Execution (RCE)** vector if an offset host is compromised. Voxcord enforces cryptographic and structural validation at every step.
 
 ### Schema (`offsets.json`)
 ```json
@@ -71,7 +71,7 @@ Eine ungeprüfte Remote-`offsets.json` wäre eine kritische Sicherheitslücke (R
         "gpui_settings_nav": {
           "kind": "function_hook",
           "rva": "0x089F1200",
-          "verify_bytes": "?? ?? ?? 90 ?? ?? ?? 91 ...",
+          "verify_bytes": "?? ?? ?? 90 ?? ?? ?? 91",
           "abi": {
             "calling_convention": "aapcs64_custom",
             "arg_registers": ["x0", "x1"]
@@ -84,29 +84,29 @@ Eine ungeprüfte Remote-`offsets.json` wäre eine kritische Sicherheitslücke (R
 }
 ```
 
-### Drei-Stufen-Verifikation zur Laufzeit
-1. **Kryptografische Signatur:** `offsets.json` wird nur geladen, wenn `offsets.json.sig` mit dem **fest in `voxcord-core` einkompilierten Ed25519-Public-Key** verifiziert werden konnte.
-2. **Build-Match:** Der `binary_sha256` der aktuell laufenden Phoenix-Binary muss exakt übereinstimmen.
-3. **Lokale Byte-Prüfung:** Vor jedem einzelnen Hook/Data-Patch prüft `voxcord-core`, ob die Bytes an `base_addr + rva` exakt mit `verify_bytes` übereinstimmen **und** ob die Adresse innerhalb einer gültigen Code-/Daten-Sektion der Phoenix-Binary liegt. Schlägt die Prüfung fehl, wird genau dieses Target deaktiviert (`hook.degraded`).
+### Three-Stage Runtime Verification
+1. **Cryptographic Signature:** `offsets.json` is accepted only if `offsets.json.sig` validates against an **Ed25519 public key compiled directly into `voxcord-core`**.
+2. **Exact Build Match:** The running Phoenix binary's `binary_sha256` must match an entry in `builds`.
+3. **Local Byte & Section Check:** Before applying any hook or data patch, `voxcord-core` checks that `base_addr + rva` lies inside a valid Phoenix code/data section **and** matches `verify_bytes`. On mismatch, only that target is disabled (`hook.degraded`).
 
 ---
 
-## 5. Mana-Theme-Engine (`voxcord-theme`)
+## 5. Mana Theme Engine (`voxcord-theme`)
 
-Ziel von Phase 2 ist ein performantes, absturzsicheres Theming für GPUI ohne CSS:
+Phase 2 delivers fast, crash-safe theming for GPUI without CSS:
 
-### Wie Mana-Themes technisch greifen
-1. **Analyse in Phase 0 (`Exp 0.4`):** Klären, ob `mana-gpui-tokens` seine semantischen Tokens (`background-primary`, `text-muted`, …) als:
-   - statische Palette / Tabelle im Speicher hält → **Data-Patch + GPUI-Redraw-Trigger** (Best Case: 0 % Render-Overhead!), oder
-   - dynamisch über eine Lookup-Funktion `resolve_token(theme_id, token_id) -> Hsla` auflöst → **schlanker Hook** mit `AtomicPtr` auf eine Lock-Free Override-Tabelle (`[Option<Hsla>; NUM_TOKENS]`).
-2. **Hot-Reload:** Ein File-Watcher (`notify`-Crate) beobachtet `Voxcord/themes/`. Bei Änderungen wird die TOML-Datei neu geparst, validiert, atomar in die Override-Tabelle getauscht und ein Fenster-Redraw angestoßen.
-3. **Fallback bei unbekanntem Build:** Falls der Mana-Hook nach einem Phoenix-Update temporär ausfällt, bleiben zumindest die über Schicht 1 freigeschalteten nativen `ClientTheme`-Presets nutzbar.
+### Technical Approach
+1. **Phase 0 Discovery (`Exp 0.4`):** Determine whether `mana-gpui-tokens` stores semantic tokens (`background-primary`, `text-muted`, …) as:
+   - a static palette/table in memory → **direct data patch + GPUI redraw trigger** (best case: 0% render-loop overhead), or
+   - a dynamic resolver function `resolve_token(theme_id, token_id) -> Hsla` → **minimal hook** reading an `AtomicPtr` to a lock-free override array (`[Option<Hsla>; NUM_TOKENS]`).
+2. **Live Reload:** A file watcher (`notify` crate) monitors `Voxcord/themes/`. Saving a `.toml` file re-parses and validates it, atomically swaps the override table, and triggers a window redraw.
+3. **Unknown-Build Fallback:** If the Mana hook temporarily degrades on a newly released Phoenix build, native `ClientTheme` presets unlocked via Layer 1 remain functional.
 
 ---
 
-## 6. Ausblick Phase 3: Native UI-Integration
+## 6. Phase 3 Outlook: Native UI Integration
 
-Für Eingriffe in die GPUI-Oberfläche (Settings-Tab, Kontextmenü, Chatbar-Buttons, Badges) gilt dasselbe Prinzip wie bei Plugins:
-- Plugins erhalten **keinen** direkten Zugriff auf GPUI-Pointer oder Rust-Structs.
-- Stattdessen bietet `voxcord-core` eine kleine, deklarative Menge an **UI-Slots** (z. B. `registerContextMenuItem`, `registerChatBarButton`, `registerSettingsPanel`), die intern über wenige, zentral gewartete Schicht-2-Hooks gerendert werden.
-- So muss bei einem Phoenix-Update nur `voxcord-core` angepasst werden — kein einziges Community-Plugin bricht.
+Native GPUI UI hooks (Settings tab, context menus, chat bar buttons, badges) follow the same decoupling rule as plugins:
+- Plugins **never** receive raw GPUI pointers or Rust structs.
+- `voxcord-core` exposes a small set of declarative **UI slots** (`registerContextMenuItem`, `registerChatBarButton`, `registerSettingsPanel`) backed by centrally maintained Layer 2 hooks.
+- When Discord updates Phoenix, only `voxcord-core` needs updated offsets — community plugins keep working unchanged.

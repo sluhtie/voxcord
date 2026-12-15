@@ -1,27 +1,27 @@
-# Beitragen zu Voxcord
+# Contributing to Voxcord
 
-Danke für dein Interesse an **Voxcord**! Da sich das Projekt in einer frühen Phase befindet und ein Client-Mod besondere Sorgfalt bei Sicherheit, Stabilität und Rechtlichem erfordert, halte dich bitte an diese Richtlinien.
-
----
-
-## Grundregeln
-
-1. **Keine Discord-Binaries oder Assets im Repository:** Lade niemals originale oder gepatchte Discord-Dateien (`.app`, `.exe`, `.dll`, `.dylib`, Assets, extrahierte Binär-Dumps oder dekompilierten proprietären Code) hoch. Nutze ausschließlich eigene Clean-Room-Implementierungen und abstrahierte Signaturen/Notizen.
-2. **Keine Selfbot- oder Missbrauchs-Features:** Pull Requests oder Plugins, die automatisierte Aktionen im Namen des Nutzers ausführen (Auto-Messaging, Mass-DMs, Scraping, Umgehen von Rate-Limits oder Server-Permissions), werden aus Account-Sicherheitsgründen grundsätzlich abgelehnt.
-3. **Sicherheit & Datenschutz zuerst:** Jeder neue Code in `voxcord-net`, `voxcord-js` oder im Logging muss sicherstellen, dass Auth-Tokens und sensible Nutzerdaten niemals geleakt werden (siehe [docs/specs/security-and-testing.md](docs/specs/security-and-testing.md)).
-4. **Lizenz (GPL-3.0):** Alle Beiträge werden unter der [GNU General Public License v3.0](LICENSE) veröffentlicht.
+Thank you for your interest in **Voxcord**! Because Voxcord is an early-stage native client mod with strict security, stability, and legal boundaries, please follow these guidelines.
 
 ---
 
-## Entwicklungs-Workflow
+## Ground Rules
 
-1. Lies vor größeren Änderungen den Master-Plan ([docs/PLAN.md](docs/PLAN.md)) und das relevante Architektur-Dokument unter `docs/architecture/` oder `docs/specs/`.
-2. Erstelle für größere Features oder Architekturentscheidungen zuerst ein Issue zur Abstimmung.
-3. Nutze klare Commit-Nachrichten im Stil von Conventional Commits (`docs:`, `feat:`, `fix:`, `chore:`, `recon:`).
-4. Füge bei Code-Änderungen (ab Phase 1) passende Unit- oder Mock-Tests hinzu (`voxcord-mock-discord`).
+1. **Never commit Discord binaries or assets:** Do not upload original or patched Discord files (`.app`, `.exe`, `.dll`, `.dylib`, assets, raw binary dumps, or decompiled proprietary code). Only clean-room code, abstracted signatures, and technical notes belong in this repository.
+2. **No selfbot or abuse features:** Pull requests or plugins that automate actions on behalf of the user (auto-messaging, mass DMs, scraping, rate-limit evasion, or bypassing server permissions) will be rejected to protect user accounts.
+3. **Security & privacy first:** Any code touching `voxcord-net`, `voxcord-js`, IPC, or logging must preserve strict token and PII redaction (see [docs/specs/security-and-testing.md](docs/specs/security-and-testing.md)).
+4. **License (GPL-3.0):** All contributions are licensed under the [GNU General Public License v3.0](LICENSE).
 
 ---
 
-## Hilfe bei Reverse Engineering / Recon
+## Development Workflow
 
-Besonders wertvoll in Phase 0 sind reproduzierbare Beobachtungen auf **macOS (ARM64)** und **Windows (x64)** anhand von [docs/recon/phase-0-runbook.md](docs/recon/phase-0-runbook.md). Nutze dafür gerne das Issue-Template **Phoenix Build Recon**.
+1. Read the master plan ([docs/PLAN.md](docs/PLAN.md)) and the relevant specification under `docs/architecture/` or `docs/specs/` before proposing major changes.
+2. Open an issue first to align on design for larger features or architectural changes.
+3. Use clear Conventional Commit messages (`docs:`, `feat:`, `fix:`, `chore:`, `recon:`).
+4. For code changes (Phase 1+), include unit or integration tests using `voxcord-mock-discord`.
+
+---
+
+## Helping with Reverse Engineering / Recon
+
+During Phase 0, reproducible findings on **macOS (ARM64)** and **Windows (x64)** following [docs/recon/phase-0-runbook.md](docs/recon/phase-0-runbook.md) are especially valuable. Please use the **Phoenix Build Recon** issue template when sharing observations.

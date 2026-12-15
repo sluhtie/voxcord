@@ -1,24 +1,24 @@
-# Sicherheitsrichtlinie (Security Policy)
+# Security Policy
 
-Da Voxcord im Kontext von Discord Phoenix läuft, haben die Sicherheit von Nutzer-Accounts, der Schutz von Auth-Tokens und die Integrität von geladenen Offsets und Plugins höchste Priorität.
+Because Voxcord runs alongside or inside Discord Phoenix, protecting user accounts, auth tokens, plugin sandboxes, and offset integrity is a top priority.
 
-Unser ausführliches Threat-Model und die technischen Schutzmaßnahmen sind in [docs/specs/security-and-testing.md](docs/specs/security-and-testing.md) dokumentiert.
-
----
-
-## Sicherheitslücken melden
-
-Bitte melde Sicherheitslücken **nicht** über ein öffentliches GitHub-Issue — insbesondere wenn sie einen der folgenden Bereiche betreffen:
-
-- **Token-Leakage** (über Plugins, Logs, Diagnose-Bundles oder IPC)
-- **Sandbox-Escapes** in `voxcord-js` (QuickJS) oder Umgehung von Manifest-Capabilities
-- **Bypass der Ed25519-Signaturprüfung** oder RCE über `offsets.json`
-- **Lokale Privilege-Escalation / IPC-Übernahme**
-
-Nutze stattdessen **GitHub Private Vulnerability Reporting** (Security Advisories) in diesem Repository.
+See [docs/specs/security-and-testing.md](docs/specs/security-and-testing.md) for our complete threat model and security controls.
 
 ---
 
-## Umgang mit Diagnose-Logs
+## Reporting a Vulnerability
 
-Teile beim Melden regulärer Bugs niemals rohe Netzwerk-Mitschnitte oder ungefilterte Konfigurationsdateien. Nutze ab Phase 1 ausschließlich den eingebauten Redaction-Export (`diagnostics.exportBundle`), der Tokens und sensible Header automatisch schwärzt.
+Please **do not** report security vulnerabilities through public GitHub issues — especially if they involve:
+
+- **Token or credential leakage** (through plugins, logs, diagnostic bundles, or IPC)
+- **Sandbox escapes** in `voxcord-js` (QuickJS) or capability bypasses
+- **Ed25519 signature bypasses** or RCE vectors via `offsets.json`
+- **Local privilege escalation or IPC hijacking**
+
+Instead, report vulnerabilities privately via **GitHub Private Vulnerability Reporting** (Security Advisories) in this repository.
+
+---
+
+## Sharing Diagnostic Logs
+
+When filing regular bug reports, never attach raw network captures, tokens, or unredacted configuration files. Starting in Phase 1, always use the built-in redacted diagnostic export (`diagnostics.exportBundle`).
