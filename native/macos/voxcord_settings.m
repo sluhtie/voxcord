@@ -74,6 +74,17 @@ static char g_ui_base_url[256] = "http://127.0.0.1:18445";
 static volatile int g_active_voxcord_tab = 0; // 0=none, 1=overview, 2=plugins, 3=themes
 static volatile int64_t g_last_voxcord_click_ms = 0;
 static volatile uint16_t g_borrowed_icon = 0xa2;
+
+// Discord's sidebar icon is a u16 index into its icon enum, whose variants are the `icons/<Name>.svg`
+// assets in alphabetical (byte) order — e.g. Accessibility=1, Bell=0x2f, PaintPalette=0x1ae,
+// ShieldLock=0x22b, User=0x28c, all matching what Discord itself pushes. Our own icons are only used
+// once anchor rows of the running build confirm that numbering (an update that adds/removes icons
+// shifts it); otherwise every row falls back to the borrowed icon of a real Discord row.
+#define VOX_ICON_SPARKLES       0x23f
+#define VOX_ICON_PUZZLE_PIECE   0x1fa
+#define VOX_ICON_PAINTBRUSH_THIN 0x1b3
+static volatile int g_icon_anchors_ok = 0;   // bit0: Appearance=PaintPalette, bit1: Accessibility=1
+static volatile bool g_icon_anchor_bad = false;
 static volatile bool g_logged_inject = false;
 static __thread bool g_in_hook = false;
 
@@ -1051,6 +1062,18 @@ static void hook_push_entry(void *vec, PhoenixSidebarEntry *entry) {
         }
     }
 
+    // Verify the icon numbering against Discord's own rows (see VOX_ICON_*).
+    if (tag == 0 || tag == 5) {
+        const uint8_t *row_id = &entry->raw[tag == 5 ? 0x38 : 0x08];
+        uint16_t anchor_icon = 0;
+        memcpy(&anchor_icon, &entry->raw[0xa0], sizeof(anchor_icon));
+        if (shared_string_equals(row_id, "us-Appearance")) {
+            if (anchor_icon == 0x1ae) g_icon_anchors_ok |= 1; else g_icon_anchor_bad = true;
+        } else if (shared_string_equals(row_id, "us-Accessibility")) {
+            if (anchor_icon == 0x001) g_icon_anchors_ok |= 2; else g_icon_anchor_bad = true;
+        }
+    }
+
     if (tag == 0) {
         // Borrow a normal row's valid icon ID (first non-logout row)
         if (!shared_string_equals(&entry->raw[8], "us-logout")) {
@@ -1066,12 +1089,16 @@ static void hook_push_entry(void *vec, PhoenixSidebarEntry *entry) {
         // Right before "Log Out", inject the native VOXCORD category!
         g_in_hook = true;
         uint16_t icon = g_borrowed_icon;
+        const bool own_icons = (g_icon_anchors_ok == 3) && !g_icon_anchor_bad;
 
         PhoenixSidebarEntry sep1 = make_separator_entry();
-        PhoenixSidebarEntry hdr  = make_heading_entry("VOXCORD");
-        PhoenixSidebarEntry row1 = make_voxcord_row(entry, "voxcord-overview", "Voxcord", 1, icon);
-        PhoenixSidebarEntry row2 = make_voxcord_row(entry, "voxcord-plugins",  "Plugins", 2, icon);
-        PhoenixSidebarEntry row3 = make_voxcord_row(entry, "voxcord-themes",   "Themes",  3, icon);
+        PhoenixSidebarEntry hdr  = make_heading_entry("Voxcord");
+        PhoenixSidebarEntry row1 = make_voxcord_row(entry, "voxcord-overview", "Voxcord", 1,
+                                                    own_icons ? VOX_ICON_SPARKLES : icon);
+        PhoenixSidebarEntry row2 = make_voxcord_row(entry, "voxcord-plugins",  "Plugins", 2,
+                                                    own_icons ? VOX_ICON_PUZZLE_PIECE : icon);
+        PhoenixSidebarEntry row3 = make_voxcord_row(entry, "voxcord-themes",   "Themes",  3,
+                                                    own_icons ? VOX_ICON_PAINTBRUSH_THIN : icon);
         PhoenixSidebarEntry sep2 = make_separator_entry();
 
         g_orig_push_entry(vec, &sep1);
@@ -1084,7 +1111,7 @@ static void hook_push_entry(void *vec, PhoenixSidebarEntry *entry) {
 
         if (!g_logged_inject) {
             g_logged_inject = true;
-            voxcord_log("injected native VOXCORD category (Voxcord, Plugins, Themes) above Log Out");
+            voxcord_log("injected native Voxcord category (Voxcord, Plugins, Themes) above Log Out");
         }
     }
 

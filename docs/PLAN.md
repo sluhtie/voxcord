@@ -203,7 +203,7 @@ Full experimental instructions live in [recon/phase-0-runbook.md](recon/phase-0-
 ---
 
 ### Phase 3: Native UI Integration
-- [x] Dedicated **VOXCORD** section (`Voxcord`, `Plugins`, `Themes`) injected into Discord Phoenix's User Settings sidebar above `Log Out` (hooked `Vec<SidebarListEntry>::push`, dynamically resolved).
+- [x] Dedicated **Voxcord** section (`Voxcord`, `Plugins`, `Themes`) injected into Discord Phoenix's User Settings sidebar above `Log Out` (hooked `Vec<SidebarListEntry>::push`, dynamically resolved), with its own native Discord icons (Sparkles, PuzzlePiece, PaintbrushThin). The icon index is verified against anchor rows of the running build, with a fallback to a borrowed icon.
 - [x] Embedded Voxcord settings pages via a `WKWebView` panel seated flush inside Discord's settings content area (isolated APFS clone only). **`main` approach** — pages are designed as HTML for full control.
 - [x] **Runtime modal auto-detection:** the panel captures its own Discord window (via `CGWindowListCreateImage` — no Screen Recording permission needed) and locates the settings card by its dimmed backdrop, so it fits the content area **exactly on any window size / resolution**, tracks live window resizing (suppressing false-close during the transient GPUI re-layout), and hides only on a real modal close (backdrop/ESC/navigation). No hard-coded, per-screen geometry.
 - [x] **Auto-theme the embedded panel:** the UI server resolves the active theme's Mana tokens and injects a `--dc-*` palette override into the served HTML, so the panel matches the themed Discord (works for every built-in theme via per-var token fallbacks; stock look when no theme is applied). Panel content background now equals Discord's settings content background to the pixel.
