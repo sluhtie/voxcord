@@ -246,10 +246,9 @@ async fn handle_client(mut client: TcpStream, ctx: Arc<SharedCtx>) -> io::Result
     if inner_head.is_empty() {
         return Ok(());
     }
-    let (inner_method, inner_target, inner_headers) = parse_request_head(&inner_head)?;
+    let (inner_method, inner_target, inner_headers_vec) = parse_request_head(&inner_head)?;
 
-    let is_ws = inner_headers
-        .get("upgrade")
+    let is_ws = header_get(&inner_headers_vec, "upgrade")
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
 
     if is_ws {
@@ -261,7 +260,7 @@ async fn handle_client(mut client: TcpStream, ctx: Arc<SharedCtx>) -> io::Result
             &host,
             port,
             &inner_target,
-            inner_headers,
+            inner_headers_vec,
             ctx,
         )
         .await
@@ -274,13 +273,13 @@ async fn handle_https_request<S>(
     host: &str,
     port: u16,
     target: &str,
-    headers: HashMap<String, String>,
+    headers: Vec<(String, String)>,
     ctx: Arc<SharedCtx>,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let req_body = read_http_body(&mut client, &headers).await?;
+    let req_body = read_http_body(&mut client, &headers, false).await?;
 
     // Stage 1: Always-on NoTrack blocker
     if let Some(synth) = check_notrack(&ctx.notrack, host, method, target) {
@@ -292,11 +291,12 @@ where
 
     // Stage 2: Plugin http:intercept (skipping immutable auth/MFA/billing routes!)
     if !is_immutable_sensitive_route(target) {
+        let header_map: HashMap<String, String> = headers.iter().cloned().collect();
         let sanitized = InterceptedHttpRequest {
             method: method.to_string(),
             host: host.to_string(),
             path: target.to_string(),
-            headers: redact_headers(&headers),
+            headers: redact_headers(&header_map),
             body: String::from_utf8(req_body.clone()).ok(),
         };
         if let HttpAction::Respond(synth) = ctx.interceptor.on_http_request(&sanitized) {
@@ -338,7 +338,13 @@ where
         return Ok(());
     }
     let (status_line, status_code, resp_headers) = parse_response_head(&resp_head)?;
-    let resp_body = read_http_body(&mut upstream, &resp_headers).await?;
+    let no_body =
+        method.eq_ignore_ascii_case("HEAD") || matches!(status_code, 100..=199 | 204 | 304);
+    let resp_body = if no_body {
+        Vec::new()
+    } else {
+        read_http_body(&mut upstream, &resp_headers, true).await?
+    };
 
     // Feed voxcord-state on GET /channels/:id/messages
     if method.eq_ignore_ascii_case("GET") && (200..300).contains(&status_code) {
@@ -351,7 +357,7 @@ where
         }
     }
 
-    // Write clean HTTP/1.1 response back to Phoenix
+    // Write clean HTTP/1.1 response back to Phoenix (preserving duplicate headers like Set-Cookie!)
     let mut wire_resp = format!("{status_line}\r\n");
     for (k, v) in &resp_headers {
         let lower = k.to_ascii_lowercase();
@@ -360,7 +366,9 @@ where
         }
         wire_resp.push_str(&format!("{k}: {v}\r\n"));
     }
-    wire_resp.push_str(&format!("Content-Length: {}\r\n", resp_body.len()));
+    if !no_body {
+        wire_resp.push_str(&format!("Content-Length: {}\r\n", resp_body.len()));
+    }
     wire_resp.push_str("Connection: close\r\n\r\n");
     client.write_all(wire_resp.as_bytes()).await?;
     if !resp_body.is_empty() {
@@ -723,7 +731,16 @@ async fn read_http_head<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Vec<
     Ok(buf)
 }
 
-fn parse_request_head(head: &[u8]) -> io::Result<(String, String, HashMap<String, String>)> {
+type HeaderList = Vec<(String, String)>;
+
+fn header_get<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn parse_request_head(head: &[u8]) -> io::Result<(String, String, HeaderList)> {
     let mut headers_arr = [httparse::EMPTY_HEADER; 64];
     let mut req = httparse::Request::new(&mut headers_arr);
     req.parse(head)
@@ -736,19 +753,19 @@ fn parse_request_head(head: &[u8]) -> io::Result<(String, String, HashMap<String
         .path
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing path"))?
         .to_string();
-    let mut headers = HashMap::new();
+    let mut headers = Vec::new();
     for h in req.headers {
         if !h.name.is_empty() {
-            headers.insert(
-                h.name.to_ascii_lowercase(),
+            headers.push((
+                h.name.to_string(),
                 String::from_utf8_lossy(h.value).trim().to_string(),
-            );
+            ));
         }
     }
     Ok((method, path, headers))
 }
 
-fn parse_response_head(head: &[u8]) -> io::Result<(String, u16, HashMap<String, String>)> {
+fn parse_response_head(head: &[u8]) -> io::Result<(String, u16, HeaderList)> {
     let first_line = head
         .split(|&b| b == b'\r')
         .next()
@@ -759,13 +776,13 @@ fn parse_response_head(head: &[u8]) -> io::Result<(String, u16, HashMap<String, 
     resp.parse(head)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     let code = resp.code.unwrap_or(200);
-    let mut headers = HashMap::new();
+    let mut headers = Vec::new();
     for h in resp.headers {
         if !h.name.is_empty() {
-            headers.insert(
-                h.name.to_ascii_lowercase(),
+            headers.push((
+                h.name.to_string(),
                 String::from_utf8_lossy(h.value).trim().to_string(),
-            );
+            ));
         }
     }
     Ok((first_line, code, headers))
@@ -773,20 +790,25 @@ fn parse_response_head(head: &[u8]) -> io::Result<(String, u16, HashMap<String, 
 
 async fn read_http_body<S: AsyncRead + Unpin>(
     stream: &mut S,
-    headers: &HashMap<String, String>,
+    headers: &[(String, String)],
+    read_to_eof_if_unframed: bool,
 ) -> io::Result<Vec<u8>> {
-    if headers
-        .get("transfer-encoding")
+    if header_get(headers, "transfer-encoding")
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
     {
         return read_chunked_body(stream).await;
     }
-    if let Some(len_str) = headers.get("content-length") {
+    if let Some(len_str) = header_get(headers, "content-length") {
         if let Ok(len) = len_str.trim().parse::<usize>() {
             let mut body = vec![0u8; len];
             stream.read_exact(&mut body).await?;
             return Ok(body);
         }
+    }
+    if read_to_eof_if_unframed {
+        let mut body = Vec::new();
+        let _ = stream.read_to_end(&mut body).await;
+        return Ok(body);
     }
     Ok(Vec::new())
 }
@@ -822,11 +844,8 @@ async fn read_chunked_body<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<V
     Ok(out)
 }
 
-fn maybe_decompress_http_body(headers: &HashMap<String, String>, body: &[u8]) -> Vec<u8> {
-    if headers
-        .get("content-encoding")
-        .is_some_and(|v| v.eq_ignore_ascii_case("gzip"))
-    {
+fn maybe_decompress_http_body(headers: &[(String, String)], body: &[u8]) -> Vec<u8> {
+    if header_get(headers, "content-encoding").is_some_and(|v| v.eq_ignore_ascii_case("gzip")) {
         use std::io::Read;
         let mut dec = flate2::read::GzDecoder::new(body);
         let mut out = Vec::new();

@@ -1,7 +1,7 @@
 //! Dedicated QuickJS worker runtime with capability enforcement, 25ms watchdog,
 //! automatic circuit breaker, and `voxcord_net::NetInterceptor` integration.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -138,6 +138,8 @@ struct LoadedPluginMeta {
     name: String,
     version: String,
     capabilities: Vec<Capability>,
+    subscribed_gateway_events: HashSet<String>,
+    has_http_hooks: bool,
     enabled: bool,
     paused: bool,
     faults: VecDeque<Instant>,
@@ -450,6 +452,11 @@ const HARNESS_JS: &str = r#"
         if (def && typeof def.start === "function") {
             def.start(ctx);
         }
+        const events = registry.gatewayHooks
+            .filter(h => h.pluginId === pluginId)
+            .map(h => h.eventName);
+        const hasHttp = registry.httpHooks.some(h => h.pluginId === pluginId);
+        return JSON.stringify({ events, hasHttp });
     };
 
     globalThis.__voxcord_dispatch_gateway = function (pluginId, eventName, dataJson) {
@@ -614,19 +621,26 @@ fn run_worker(
                     &pkg,
                     &settings_overrides,
                 );
-                if res.is_ok() {
-                    let caps: Vec<Capability> = pkg.manifest.capabilities.iter().cloned().collect();
-                    plugins.push(LoadedPluginMeta {
-                        id: pkg.manifest.id.clone(),
-                        name: pkg.manifest.name.clone(),
-                        version: pkg.manifest.version.clone(),
-                        capabilities: caps,
-                        enabled: true,
-                        paused: false,
-                        faults: VecDeque::new(),
-                    });
-                }
-                let _ = reply.send(res);
+                let out = match res {
+                    Ok((events, has_http_hooks)) => {
+                        let caps: Vec<Capability> =
+                            pkg.manifest.capabilities.iter().cloned().collect();
+                        plugins.push(LoadedPluginMeta {
+                            id: pkg.manifest.id.clone(),
+                            name: pkg.manifest.name.clone(),
+                            version: pkg.manifest.version.clone(),
+                            capabilities: caps,
+                            subscribed_gateway_events: events,
+                            has_http_hooks,
+                            enabled: true,
+                            paused: false,
+                            faults: VecDeque::new(),
+                        });
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                };
+                let _ = reply.send(out);
             }
             WorkerCmd::GatewayDispatch {
                 event_name,
@@ -790,7 +804,7 @@ fn load_plugin_in_ctx(
     budget: Duration,
     pkg: &PluginPackage,
     settings_overrides: &HashMap<String, Value>,
-) -> Result<(), RuntimeError> {
+) -> Result<(HashSet<String>, bool), RuntimeError> {
     let wrapped = wrap_plugin_source(&pkg.source);
     let caps_json = serde_json::to_string(&pkg.manifest.capabilities)
         .map_err(|e| RuntimeError::PluginLoad(pkg.manifest.id.clone(), e.to_string()))?;
@@ -798,7 +812,7 @@ fn load_plugin_in_ctx(
         .map_err(|e| RuntimeError::PluginLoad(pkg.manifest.id.clone(), e.to_string()))?;
 
     watchdog.arm(budget);
-    let res = ctx.with(|js| -> Result<(), RuntimeError> {
+    let res = ctx.with(|js| -> Result<(HashSet<String>, bool), RuntimeError> {
         let def: rquickjs::Value = js.eval(wrapped).map_err(|e| {
             RuntimeError::PluginLoad(pkg.manifest.id.clone(), format_js_error(&js, e))
         })?;
@@ -806,12 +820,27 @@ fn load_plugin_in_ctx(
             .globals()
             .get("__voxcord_register")
             .map_err(|e| RuntimeError::QuickJs(e.to_string()))?;
-        register
-            .call::<_, ()>((pkg.manifest.id.clone(), caps_json, settings_json, def))
+        let meta_str: String = register
+            .call((pkg.manifest.id.clone(), caps_json, settings_json, def))
             .map_err(|e| {
                 RuntimeError::PluginLoad(pkg.manifest.id.clone(), format_js_error(&js, e))
             })?;
-        Ok(())
+        let parsed: Value = serde_json::from_str(&meta_str).unwrap_or(Value::Null);
+        let events: HashSet<String> = parsed
+            .get("events")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has_http = parsed
+            .get("hasHttp")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok((events, has_http))
     });
     watchdog.disarm();
     res
@@ -831,6 +860,12 @@ fn dispatch_gateway_to_plugins(
 
     for plugin in plugins.iter_mut() {
         if !plugin.enabled || plugin.paused {
+            continue;
+        }
+        // Fast-path: skip JSON serialization & QuickJS call when plugin didn't subscribe!
+        if !plugin.subscribed_gateway_events.contains(&current_event)
+            && !plugin.subscribed_gateway_events.contains("*")
+        {
             continue;
         }
         let Ok(data_json) = serde_json::to_string(&current_data) else {
@@ -906,6 +941,12 @@ fn dispatch_http_to_plugins(
     plugins: &mut [LoadedPluginMeta],
     req: &InterceptedHttpRequest,
 ) -> HttpAction {
+    if !plugins
+        .iter()
+        .any(|p| p.enabled && !p.paused && p.has_http_hooks)
+    {
+        return HttpAction::Pass;
+    }
     let req_json = json!({
         "method": req.method,
         "host": req.host,
@@ -916,7 +957,7 @@ fn dispatch_http_to_plugins(
     .to_string();
 
     for plugin in plugins.iter_mut() {
-        if !plugin.enabled || plugin.paused {
+        if !plugin.enabled || plugin.paused || !plugin.has_http_hooks {
             continue;
         }
         watchdog.arm(budget);
