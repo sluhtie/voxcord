@@ -419,12 +419,35 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 
     if (!isModal) { free(buf); self.detectedModalValid = NO; return 0; }
 
-    // Vertical span: scan a column just inside the card's left (in the sidebar, never covered by
-    // our content panel) for the top/bottom card edges.
-    int sx = bestL + (dw * 3 / 100); if (sx >= dw) sx = dw - 1;
+    // Vertical span: the card is a RECTANGLE, so every card row's widest bright run has the SAME
+    // horizontal extent as the middle row ([bestL,bestR]). A row is a card row only when its widest
+    // run matches that extent. This rejects both the full-width window TITLE BAR and the dimmed
+    // Discord that sits between the title bar and the card top (which has dark margins but a
+    // different run width) — those were pushing the detected top up above the modal.
+    int tol = dw / 25; if (tol < 4) tol = 4;
     int ct = -1, cb = -1;
-    for (int y = 0; y < dh; y++) { if (VOXBR(sx, y) > dimThr) { ct = y; break; } }
-    for (int y = dh - 1; y >= 0; y--) { if (VOXBR(sx, y) > dimThr) { cb = y; break; } }
+    for (int y = 0; y < dh; y++) {
+        int l = -1, r = -1, rs = -1;
+        for (int x = 0; x < dw; x++) {
+            int b = VOXBR(x, y);
+            if (b > dimThr) { if (rs < 0) rs = x; }
+            else { if (rs >= 0 && (x - 1 - rs) > (r - l)) { l = rs; r = x - 1; } rs = -1; }
+        }
+        if (rs >= 0 && (dw - 1 - rs) > (r - l)) { l = rs; r = dw - 1; }
+        if (l >= 0 && (l > bestL ? l - bestL : bestL - l) <= tol &&
+                      (r > bestR ? r - bestR : bestR - r) <= tol) { ct = y; break; }
+    }
+    for (int y = dh - 1; y >= 0; y--) {
+        int l = -1, r = -1, rs = -1;
+        for (int x = 0; x < dw; x++) {
+            int b = VOXBR(x, y);
+            if (b > dimThr) { if (rs < 0) rs = x; }
+            else { if (rs >= 0 && (x - 1 - rs) > (r - l)) { l = rs; r = x - 1; } rs = -1; }
+        }
+        if (rs >= 0 && (dw - 1 - rs) > (r - l)) { l = rs; r = dw - 1; }
+        if (l >= 0 && (l > bestL ? l - bestL : bestL - l) <= tol &&
+                      (r > bestR ? r - bestR : bestR - r) <= tol) { cb = y; break; }
+    }
     free(buf);
     if (ct < 0 || cb < 0 || (cb - ct) < (dh * 25 / 100)) { self.detectedModalValid = NO; return 0; }
 
