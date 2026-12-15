@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::BufReader;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
@@ -14,6 +13,7 @@ use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType,
     ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, SanType,
 };
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::ServerConfig;
 use thiserror::Error;
@@ -94,14 +94,8 @@ impl LocalCa {
     pub fn from_pem_files(cert_path: &Path, key_path: &Path) -> Result<Self, CaError> {
         let ca_cert_pem = fs::read_to_string(cert_path)?;
         let ca_key_pem = fs::read_to_string(key_path)?;
-        let mut reader = BufReader::new(ca_cert_pem.as_bytes());
-        let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut reader)
-            .collect::<Result<Vec<_>, _>>()
+        let ca_cert_der = CertificateDer::from_pem_slice(ca_cert_pem.as_bytes())
             .map_err(|e| CaError::Pem(e.to_string()))?;
-        let ca_cert_der = certs
-            .into_iter()
-            .next()
-            .ok_or_else(|| CaError::Pem("no certificate found in ca.pem".into()))?;
         // Validate the key parses cleanly
         let _ = KeyPair::from_pem(&ca_key_pem)?;
         Ok(Self {
