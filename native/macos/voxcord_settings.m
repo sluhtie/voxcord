@@ -215,8 +215,11 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     if (!self.containerView) {
         self.containerView = [[NSView alloc] initWithFrame:NSZeroRect];
         self.containerView.wantsLayer = YES;
-        self.containerView.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.086 green:0.090 blue:0.114 alpha:1.0] CGColor];
-        self.containerView.layer.cornerRadius = 10.0;
+        // Match Discord Phoenix Mana "darker" settings content background exactly
+        // (same #1a1b1e the embedded page paints) and sit flush — no rounded card,
+        // so it reads as Discord's own settings pane, not a floating overlay.
+        self.containerView.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.102 green:0.106 blue:0.118 alpha:1.0] CGColor];
+        self.containerView.layer.cornerRadius = 0.0;
         self.containerView.layer.masksToBounds = YES;
         self.containerView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 
@@ -244,9 +247,13 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     if (leftX > bounds.size.width - 420.0) {
         leftX = MAX(220.0, bounds.size.width * 0.24);
     }
-    CGFloat topInset = 56.0;
-    CGFloat bottomInset = 24.0;
-    CGFloat rightInset = 56.0;
+    // Fill the whole settings content region (sidebar's right edge → window edges).
+    // Only a thin top inset clears the macOS traffic-light / drag strip; the page's
+    // own 60px top padding supplies Discord's native content breathing room, and the
+    // flush right/bottom edges remove any "floating card" seam.
+    CGFloat topInset = 28.0;
+    CGFloat bottomInset = 0.0;
+    CGFloat rightInset = 0.0;
     CGFloat w = MAX(380.0, bounds.size.width - leftX - rightInset);
     CGFloat h = MAX(320.0, bounds.size.height - topInset - bottomInset);
 

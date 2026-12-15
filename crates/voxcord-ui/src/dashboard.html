@@ -128,16 +128,144 @@
     padding: 12px; overflow: auto; font-size: 12px; color: #c7d2fe; max-height: 260px;
   }
   .muted { color: var(--muted); font-size: 12px; }
-  body.embedded { background: #16171d; }
+
+  /* ============================================================
+     EMBEDDED MODE — rendered inside Discord Phoenix's own Settings
+     content pane. Styled to be indistinguishable from a native
+     Discord settings page (Mana "darker"): flat sections, Discord
+     dividers, Discord-green toggles, native typography & spacing.
+     ============================================================ */
+  :root {
+    --dc-bg: #1a1b1e;          /* settings content background          */
+    --dc-elev: #232428;        /* slightly raised surface (inputs)     */
+    --dc-input: #1e1f22;       /* text inputs / code blocks            */
+    --dc-divider: rgba(255,255,255,0.06);
+    --dc-text: #f2f3f5;        /* header-primary                       */
+    --dc-text-2: #dbdee1;      /* text-normal                          */
+    --dc-muted: #b5bac1;       /* header-secondary / muted             */
+    --dc-faint: #949ba4;       /* channels-default                     */
+    --dc-brand: #5865f2;       /* blurple                              */
+    --dc-brand-hover: #4752c4;
+    --dc-green: #23a55a;       /* toggle on                            */
+    --dc-green-hover: #1a6334;
+    --dc-off: #80848e;         /* toggle off                           */
+    --dc-hover: rgba(255,255,255,0.025);
+  }
+  body.embedded {
+    background: var(--dc-bg);
+    color: var(--dc-text-2);
+    font-family: "gg sans", "ABC Ginto Normal", "Noto Sans", -apple-system,
+                 BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, sans-serif;
+    min-height: 100vh;
+  }
   body.embedded header { display: none; }
-  body.embedded main { margin: 16px auto; padding: 0 20px 36px; max-width: 860px; }
+  body.embedded main {
+    margin: 0; padding: 60px 40px 80px; max-width: 740px;
+    display: block;
+  }
   body.embedded .embed-hidden { display: none !important; }
+
+  /* Page title row (Voxcord / Plugins / Themes) */
   .embed-bar {
-    display: none; align-items: center; justify-content: space-between;
-    padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 4px;
+    display: none; align-items: center; gap: 12px; margin: 0 0 24px;
   }
   body.embedded .embed-bar { display: flex; }
-  .embed-bar h1 { margin: 0; font-size: 20px; }
+  .embed-bar h1 {
+    margin: 0; font-size: 20px; line-height: 24px; font-weight: 600;
+    color: var(--dc-text); letter-spacing: 0;
+  }
+  body.embedded .embed-bar .pill {
+    background: rgba(35,165,90,0.12); color: #3ba55c;
+    border-color: transparent; font-weight: 500; font-size: 11px;
+    padding: 3px 9px; text-transform: uppercase; letter-spacing: 0.02em;
+  }
+
+  /* Sections become flat; no cards, no borders */
+  body.embedded section {
+    background: transparent; border: none; border-radius: 0;
+    padding: 0; margin: 0 0 30px;
+  }
+  body.embedded section h2 {
+    margin: 0 0 12px; padding-bottom: 8px;
+    font-size: 12px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.02em; color: var(--dc-muted);
+    border-bottom: 1px solid var(--dc-divider);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  body.embedded section h2 .muted { font-weight: 500; }
+
+  /* Overview metrics → clean Discord-style key/value rows */
+  body.embedded .stats {
+    display: block; margin: 0;
+  }
+  body.embedded .stat {
+    background: transparent; border: none; border-radius: 0;
+    padding: 14px 0; display: flex; align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--dc-divider);
+  }
+  body.embedded .stat .label {
+    font-size: 15px; font-weight: 500; color: var(--dc-text-2);
+    text-transform: none; letter-spacing: 0;
+  }
+  body.embedded .stat .val,
+  body.embedded .stat .val.indigo,
+  body.embedded .stat .val.ember,
+  body.embedded .stat .val.emerald {
+    font-size: 15px; font-weight: 600; margin: 0; color: var(--dc-text);
+  }
+
+  /* Plugin & theme rows → flat list with dividers */
+  body.embedded .plugin, body.embedded .theme-card {
+    background: transparent; border: none; border-radius: 0;
+    border-bottom: 1px solid var(--dc-divider);
+    padding: 16px 0; transition: none;
+  }
+  body.embedded .theme-card.active {
+    border-color: transparent; box-shadow: none;
+  }
+  body.embedded .plugin-info h3, body.embedded .theme-info h3 {
+    font-size: 16px; font-weight: 500; color: var(--dc-text);
+  }
+  body.embedded .theme-card.active .theme-info h3::after {
+    content: "Active"; font-size: 11px; font-weight: 600; color: var(--dc-green);
+    background: rgba(35,165,90,0.12); padding: 2px 8px; border-radius: 4px;
+    text-transform: uppercase; letter-spacing: 0.02em;
+  }
+  body.embedded .plugin-info p, body.embedded .theme-info p {
+    font-size: 14px; color: var(--dc-faint); margin: 4px 0 8px;
+  }
+  body.embedded .cap {
+    background: var(--dc-input); color: var(--dc-muted);
+    border: none; font-size: 10px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.02em;
+  }
+
+  /* Discord toggle switch */
+  body.embedded button.toggle { background: var(--dc-off); width: 40px; height: 24px; }
+  body.embedded button.toggle.on { background: var(--dc-green); }
+  body.embedded button.toggle::after { width: 18px; height: 18px; top: 3px; left: 3px; }
+  body.embedded button.toggle.on::after { transform: translateX(16px); }
+
+  /* Discord buttons */
+  body.embedded .btn {
+    background: var(--dc-brand); border-radius: 3px; font-weight: 500;
+    padding: 9px 16px; font-size: 14px; transition: background 0.15s;
+  }
+  body.embedded .btn:hover { background: var(--dc-brand-hover); }
+  body.embedded .btn.secondary {
+    background: transparent; border: none; color: var(--dc-text-2);
+    text-decoration: none;
+  }
+  body.embedded .btn.secondary:hover { text-decoration: underline; background: transparent; }
+
+  /* Inputs & code */
+  body.embedded textarea, body.embedded pre {
+    background: var(--dc-input); border: 1px solid transparent; border-radius: 3px;
+    color: var(--dc-text-2);
+  }
+  body.embedded .banner { border-radius: 4px; }
+  body.embedded .muted { color: var(--dc-faint); }
 </style>
 </head>
 <body>
