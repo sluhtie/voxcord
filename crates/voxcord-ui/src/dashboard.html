@@ -157,7 +157,13 @@
     font-family: "gg sans", "ABC Ginto Normal", "Noto Sans", -apple-system,
                  BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, sans-serif;
     min-height: 100vh;
+    /* Native app feel: no webpage text-selection or caret on labels/controls */
+    -webkit-user-select: none; user-select: none; cursor: default;
   }
+  body.embedded input, body.embedded textarea {
+    -webkit-user-select: text; user-select: text; cursor: text;
+  }
+  body.embedded .embed-bar .pill { display: none; }
   body.embedded header { display: none; }
   body.embedded main {
     margin: 0; padding: 60px 40px 80px; max-width: 740px;
@@ -331,7 +337,7 @@ const IS_EMBEDDED = URL_PARAMS.get("embedded") === "1";
 
 function voxcordSetTab(tab) {
   if (!IS_EMBEDDED) return;
-  const titles = { overview: "Voxcord", plugins: "Voxcord — Plugins", themes: "Voxcord — Themes" };
+  const titles = { overview: "Voxcord", plugins: "Plugins", themes: "Themes" };
   const titleEl = document.getElementById("embed-title");
   if (titleEl) titleEl.textContent = titles[tab] || "Voxcord";
 
@@ -348,6 +354,10 @@ window.voxcordSetTab = voxcordSetTab;
 if (IS_EMBEDDED) {
   document.body.classList.add("embedded");
   voxcordSetTab(URL_PARAMS.get("tab") || "overview");
+  // Suppress the WKWebView/Safari right-click menu ("Reload", "Inspect Element", …)
+  // so the panel behaves like a native settings page, not a web view.
+  document.addEventListener("contextmenu", (e) => e.preventDefault());
+  document.addEventListener("dragstart", (e) => e.preventDefault());
 }
 
 function escapeHtml(s) {
