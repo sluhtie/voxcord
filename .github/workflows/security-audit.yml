@@ -36,7 +36,7 @@ jobs:
       - name: Run cargo-deny (advisories, licenses, sources)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          arguments: check advisories licenses sources
+          arguments: advisories licenses sources
 
   redaction-gate:
     name: Token Redaction & Capability Security Gate
