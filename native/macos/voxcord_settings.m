@@ -856,6 +856,32 @@ static void voxcord_drop_noop(void *self_ptr) {
     (void)self_ptr;
 }
 
+// Discord only re-renders its settings sidebar when its own state changes — or when the hover state
+// of a row toggles. Our row's click flips g_active_voxcord_tab, which GPUI knows nothing about, so
+// the "selected" highlight (set by our push hook on the next render) only appeared once the pointer
+// left the row. Reproduce exactly that trigger: send Discord a synthetic mouse-move just off the
+// card and straight back to where the pointer really is. GPUI sees a hover change and re-renders the
+// sidebar; the real cursor never moves and the net hover state is unchanged.
+static void voxcord_nudge_sidebar_render(void) {
+    NSWindow *win = [NSApp keyWindow] ?: [NSApp mainWindow];
+    if (!win || !win.contentView) return;
+    NSPoint real = [win mouseLocationOutsideOfEventStream]; // window coords
+    NSRect card = [VoxcordEmbeddedPanel shared].lastModalFrame;  // content-view coords
+    NSPoint away = NSIsEmptyRect(card)
+        ? NSMakePoint(MAX(2.0, real.x - 300.0), real.y)
+        : [win.contentView convertPoint:NSMakePoint(MAX(2.0, NSMinX(card) - 8.0), real.y) toView:nil];
+    NSInteger wn = win.windowNumber;
+    NSTimeInterval ts = [[NSProcessInfo processInfo] systemUptime];
+    NSEvent *out = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:away modifierFlags:0
+                                     timestamp:ts windowNumber:wn context:nil eventNumber:0
+                                    clickCount:0 pressure:0];
+    NSEvent *back = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:real modifierFlags:0
+                                      timestamp:ts windowNumber:wn context:nil eventNumber:0
+                                     clickCount:0 pressure:0];
+    if (out) [win sendEvent:out];
+    if (back) [win sendEvent:back];
+}
+
 static void voxcord_row_clicked(void *self_ptr) {
     VoxcordClickCtx *ctx = (VoxcordClickCtx *)self_ptr;
     int tab = ctx ? ctx->tab_id : 1;
@@ -868,6 +894,12 @@ static void voxcord_row_clicked(void *self_ptr) {
 
     dispatch_async(dispatch_get_main_queue(), ^{
         [[VoxcordEmbeddedPanel shared] showTab:tab];
+    });
+    // After GPUI has finished handling this click, make it re-render the sidebar so the selection
+    // highlight moves to our row immediately (instead of on the next hover change).
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+        voxcord_nudge_sidebar_render();
     });
 }
 
