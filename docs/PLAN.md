@@ -1,6 +1,6 @@
 # Voxcord — Architecture & Development Plan
 
-> **Status:** Phase 0 — Documentation & Feasibility Testing  
+> **Status:** Phase 0 Completed — Ready for Phase 1 (MVP Implementation)  
 > **Date:** December 15, 2026  
 > **Reference Build:** Discord Phoenix `2.0.101321` (macOS ARM64)  
 > **Initial Target Platforms:** macOS (ARM64) & Windows (x64) in parallel (Linux architecturally planned)  
@@ -45,6 +45,8 @@ This master plan is the central coordination document. Detailed engineering spec
 | | [recon/exp-0.1-results.md](recon/exp-0.1-results.md) | Empirical results for `Exp 0.1` (**macOS ARM64 & Windows x64**): `--proxy-server` GO on both platforms, `LIBDISCORD_*` NO-GO |
 | | [recon/exp-0.2-results.md](recon/exp-0.2-results.md) | Empirical results for `Exp 0.2` (macOS ARM64): APFS clone + `LC_LOAD_DYLIB` GO, Keychain fallback & Krisp trade-off |
 | | [recon/exp-0.4-results.md](recon/exp-0.4-results.md) | Static analysis & `sigscan` results for `Exp 0.4` (macOS ARM64): writable `__DATA` Mana table (`4 × 752` `u32` RGBA), pure data patch GO |
+| | [recon/exp-0.5-results.md](recon/exp-0.5-results.md) | Telemetry, anti-tamper & updater audit for `Exp 0.5` (**macOS ARM64 & Windows x64**): canonical `NoTrack` blocklist & `exediff` coexistence |
+| | [recon/phase-0-results.md](recon/phase-0-results.md) | **Phase 0 Final Go/No-Go Summary** locking cross-platform architecture for Phase 1 |
 
 ---
 

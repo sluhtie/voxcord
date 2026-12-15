@@ -133,17 +133,14 @@ Phoenix currently lacks aggressive anti-tamper checks, but sends rich telemetry 
 3. Observe how Discord's updater behaves across a real update (Windows with proxy DLL alongside `Discord.exe`; macOS with separate APFS clone).
 
 ### Results to Record
-- [ ] Inventory of any anti-debug or integrity checks (and whether they enforce failures).
-- [ ] Complete `NoTrack` blocklist for Phase 1.
-- [ ] Confirmed updater coexistence behavior on macOS and Windows.
+> **macOS ARM64 + Windows x64 Results Recorded (COMPLETE):** See [exp-0.5-results.md](exp-0.5-results.md) (December 15, 2026).
+
+- [x] Inventory of any anti-debug or integrity checks: Zero anti-debug traps (`PT_DENY_ATTACH`/`P_TRACED` absent); `krisp::host_check` verifies Discord Developer ID (unaffected under Proxy Mode; falls back cleanly to Standard Noise Suppression on macOS Path B).
+- [x] Complete `NoTrack` blocklist locked for Phase 1: `/api/v*/science`, `/api/v*/metrics/v2`, `*.ingest.us.sentry.io` / `*.sentry.io`, `*.k2.cloudflarestorage.com/produce`, `/api/v*/debug-logs/*`.
+- [x] Confirmed updater coexistence behavior on macOS and Windows (`launcher_settings.toml`, `discord-packaging.json`, `exediff` untouched under Proxy Mode; `install=standalone` auto-disables updater on macOS APFS clones).
 
 ---
 
-## Phase 0 Completion: Go/No-Go Summary Template
+## Phase 0 Completion: Go/No-Go Summary
 
-Once all experiments complete, record the final decisions in `docs/recon/phase-0-results.md`:
-- **Layer 1 Transport:** `Proxy (LIBDISCORD_*)` or `In-Process Hook`
-- **macOS Strategy:** `Proxy-Only` / `APFS Clone + Local Cert` / `Hybrid`
-- **Windows Strategy:** `DLL Proxy (<name>.dll)` + `Proxy / In-Process`
-- **Mana Theming Strategy:** `Data Patch` vs. `Resolver Hook`
-- **Approval to Start Phase 1 (Cargo Workspace & MVP Implementation)**
+**Phase 0 is COMPLETE.** All finalized architectural decisions and the approval to start Phase 1 are recorded in **[phase-0-results.md](phase-0-results.md)**.

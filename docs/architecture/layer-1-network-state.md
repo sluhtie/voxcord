@@ -64,11 +64,13 @@ flowchart LR
 
 Every outgoing HTTP request passes through the built-in privacy/safety stage before any user plugin runs:
 
-### 3.1 `NoTrack` & Crash Telemetry Blocker (Enabled by Default)
-Intercepts and responds locally with `204 No Content` / `200 OK {}`:
-- `POST /api/v*/science` (analytics / experiment telemetry)
-- `POST /api/v*/metrics` & client performance telemetry
-- Sentry and `errmon` ingest endpoints (ensuring Voxcord-induced crashes, stack traces, or loaded libraries are never reported to Discord).
+### 3.1 `NoTrack` & Crash Telemetry Blocker (Enabled by Default — Audited in `Exp 0.5`)
+Intercepts and responds locally with valid HTTP success responses (`204 No Content` / `200 OK`):
+- `POST /api/v*/science` (analytics / experiment telemetry — `204 No Content`)
+- `POST /api/v*/metrics/v2` & `/api/v*/metrics` (client performance telemetry — `204 No Content`)
+- `POST https://*.ingest.us.sentry.io/*` (`o64374.ingest.us.sentry.io`) & `*.sentry.io` (Sentry/`errmon` crash reports — `200 OK {"id":"00000000000000000000000000000000"}`)
+- `POST https://*.k2.cloudflarestorage.com/produce` (Cloudflare K2 device/engine/RTC telemetry pipeline discovered in [Exp 0.5](../recon/exp-0.5-results.md) — `200 OK {}`)
+- `POST /api/v*/debug-logs/*` (debug log uploads — `204 No Content`, configurable)
 - **Important:** Requests receive valid HTTP responses locally (not abrupt connection resets) so Phoenix does not enter retry storms.
 
 ### 3.2 REST Interception for Plugins
