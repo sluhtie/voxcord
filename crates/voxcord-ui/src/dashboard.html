@@ -399,9 +399,10 @@ function voxcordSetTab(tab) {
   const titleEl = document.getElementById("embed-title");
   if (titleEl) titleEl.textContent = titles[tab] || "Voxcord";
 
+  // Each sidebar row shows only its own page: the overview no longer repeats Plugins and Themes.
   const showOverview = tab === "overview" || !tab;
-  const showPlugins = tab === "plugins" || showOverview;
-  const showThemes = tab === "themes" || showOverview;
+  const showPlugins = tab === "plugins";
+  const showThemes = tab === "themes";
   document.getElementById("sec-overview").classList.toggle("embed-hidden", !showOverview);
   document.getElementById("sec-plugins").classList.toggle("embed-hidden", !showPlugins);
   document.getElementById("sec-themes").classList.toggle("embed-hidden", !showThemes);
