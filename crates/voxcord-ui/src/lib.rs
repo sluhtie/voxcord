@@ -148,7 +148,8 @@ async fn handle_http(mut stream: TcpStream, shared: Arc<SharedUi>) -> io::Result
         return Ok(());
     }
     let method = req.method.unwrap_or("GET");
-    let path = req.path.unwrap_or("/");
+    let raw_path = req.path.unwrap_or("/");
+    let path = raw_path.split('?').next().unwrap_or(raw_path);
 
     let mut content_len = 0usize;
     let mut provided_token = String::new();

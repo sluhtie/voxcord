@@ -1,6 +1,8 @@
 //! Voxcord CLI & zero-patch launcher for Discord Phoenix (macOS & Windows).
 
 mod discovery;
+#[cfg(target_os = "macos")]
+mod macos_native;
 mod paths;
 
 use std::collections::HashMap;
@@ -794,10 +796,33 @@ fn apply_mana_theme_to_clone(
         .with_context(|| format!("failed to read cloned binary {}", dst_bin.display()))?;
     let report = patch_mana_catalog_in_bytes(&mut bytes, compiled, patch_all_dark)
         .context("failed to patch Mana catalog in cloned Phoenix binary")?;
+
+    // 4. Build & inject native Voxcord Settings sidebar dylib into the isolated clone (best-effort).
+    if let Some(rva) = macos_native::find_render_sections_rva(&bytes) {
+        let dst_dylib = dst_app.join("Contents/MacOS/libvoxcord_settings.dylib");
+        match macos_native::build_and_sign_settings_dylib(&dst_dylib)
+            .and_then(|()| macos_native::inject_lc_load_dylib(&mut bytes))
+        {
+            Ok(_) => {
+                let _ = fs::write(
+                    paths.themed_clone_dir.join("settings_rva.txt"),
+                    format!("0x{rva:x}"),
+                );
+                tracing::info!(
+                    rva = %format!("0x{rva:x}"),
+                    "installed native Voxcord Settings sidebar dylib into isolated clone"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "skipping native Settings sidebar dylib; theme still applied");
+            }
+        }
+    }
+
     fs::write(&dst_bin, &bytes)
         .with_context(|| format!("failed to write patched binary {}", dst_bin.display()))?;
 
-    // 4. Local ad-hoc re-sign for Apple Silicon execution.
+    // 5. Local ad-hoc re-sign for Apple Silicon execution.
     for target in [&dst_bin, &dst_app] {
         let sign_status = std::process::Command::new("/usr/bin/codesign")
             .args(["--force", "--sign", "-"])
@@ -950,7 +975,7 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
         "Voxcord Layer 1 runtime ready"
     );
 
-    let ui_server = if enable_ui {
+    let ui_server = if enable_ui || themed {
         let ui = start_ui_server(UiConfig {
             port: 18445,
             ipc_token_path: paths.ipc_token.clone(),
@@ -965,6 +990,10 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
     } else {
         None
     };
+    let ui_url_env = ui_server
+        .as_ref()
+        .map(|u| u.url())
+        .unwrap_or_else(|| "http://127.0.0.1:18445".to_string());
 
     // Boot succeeded cleanly — reset Safe Mode failure counter
     safe_guard.mark_healthy();
@@ -1003,9 +1032,20 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                 themed = use_themed,
                 "launching Discord Phoenix"
             );
-            let mut child = Command::new(&exe)
-                .arg(format!("--proxy-server={proxy_url}"))
-                .stdin(Stdio::null())
+            let mut cmd = Command::new(&exe);
+            cmd.arg(format!("--proxy-server={proxy_url}"))
+                .env("VOXCORD_UI_URL", &ui_url_env)
+                .stdin(Stdio::null());
+            if use_themed {
+                if let Ok(rva) = fs::read_to_string(paths.themed_clone_dir.join("settings_rva.txt"))
+                {
+                    let trimmed = rva.trim();
+                    if !trimmed.is_empty() {
+                        cmd.env("VOXCORD_SETTINGS_RVA", trimmed);
+                    }
+                }
+            }
+            let mut child = cmd
                 .spawn()
                 .with_context(|| format!("failed to spawn {}", exe.display()))?;
 
