@@ -135,12 +135,19 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 @end
 
 // Discord Phoenix's User Settings is a centered rounded MODAL card, not a full-window overlay.
-// Measured on build 2.0.101321 (1958x1220 window): the card is centered, ~1398x1075, with a
-// ~268px-wide sidebar column on its left. Our panel must fill the card's CONTENT area (right of
-// that sidebar), NOT reach the window edges — otherwise it spills onto the dimmed backdrop.
-#define VOX_MODAL_W 1398.0
-#define VOX_MODAL_H 1075.0
-#define VOX_MODAL_SIDEBAR_W 268.0
+// Measured on build 2.0.101321 across window sizes (1958/1650/1350 wide; 1220/1050/880 tall):
+//  - horizontal: the card is ~1400px wide and centered; on narrow windows it shrinks to fit.
+//  - vertical:   the card nearly fills the window height (margin ~66px), down to a ~812px min.
+//  - its left sidebar column is ~275px wide.
+// Our panel must fill the card's CONTENT area (right of that sidebar) and stay inside the card,
+// never reaching the window edges (that was the "over the edge" / "doesn't fit on resize" bug).
+#define VOX_CARD_W 1400.0
+#define VOX_CARD_SIDEBAR_W 265.0
+#define VOX_CARD_H_MARGIN 45.0 // min horizontal margin when the card shrinks
+// Vertical margin scales ~linearly with window height (fit to measured sizes):
+//   vMargin ≈ 0.095*H - 50  (≈66 at 1220, ≈45 at 1000, ≈34 at 880), clamped.
+#define VOX_CARD_VMARGIN_SLOPE 0.095
+#define VOX_CARD_VMARGIN_BASE 50.0
 
 @implementation VoxcordEmbeddedPanel
 
@@ -289,23 +296,28 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     CGFloat winW = bounds.size.width;
     CGFloat winH = bounds.size.height;
 
-    // The settings modal is a centered card of (at most) VOX_MODAL_W x VOX_MODAL_H; on smaller
-    // windows it shrinks to fit with a small margin. Our panel fills the card's content area
-    // (right of its ~VOX_MODAL_SIDEBAR_W sidebar) and stays strictly inside the card.
-    CGFloat minMargin = 10.0;
-    CGFloat modalW = MIN(VOX_MODAL_W, winW - 2.0 * minMargin);
-    CGFloat modalH = MIN(VOX_MODAL_H, winH - 2.0 * minMargin);
-    if (modalW < 360.0) modalW = MAX(360.0, winW - 2.0 * minMargin);
-    if (modalH < 300.0) modalH = MAX(300.0, winH - 2.0 * minMargin);
-    CGFloat modalLeft = (winW - modalW) / 2.0;
-    CGFloat modalBottom = (winH - modalH) / 2.0; // bottom-origin
-    CGFloat sidebarW = (modalW < VOX_MODAL_W) ? VOX_MODAL_SIDEBAR_W * (modalW / VOX_MODAL_W)
-                                              : VOX_MODAL_SIDEBAR_W;
+    // Horizontal: card is VOX_CARD_W wide, centered; shrinks (keeping >= VOX_CARD_H_MARGIN each
+    // side) on narrow windows. The sidebar column scales with the card when it shrinks.
+    CGFloat cardW = MIN(VOX_CARD_W, winW - 2.0 * VOX_CARD_H_MARGIN);
+    if (cardW < 400.0) cardW = MAX(400.0, winW - 16.0);
+    CGFloat cardLeft = (winW - cardW) / 2.0;
+    CGFloat cardRight = cardLeft + cardW;
+    CGFloat sidebarW = (cardW < VOX_CARD_W) ? VOX_CARD_SIDEBAR_W * (cardW / VOX_CARD_W)
+                                            : VOX_CARD_SIDEBAR_W;
+    CGFloat leftX = cardLeft + sidebarW;
 
-    CGFloat x = modalLeft + sidebarW;
-    CGFloat y = modalBottom;
-    CGFloat w = MAX(240.0, modalW - sidebarW);
-    CGFloat h = MAX(240.0, modalH);
+    // Vertical: symmetric margin that scales with window height (measured), so the card is
+    // vertically centered and fills proportionally.
+    CGFloat vMargin = VOX_CARD_VMARGIN_SLOPE * winH - VOX_CARD_VMARGIN_BASE;
+    if (vMargin < 12.0) vMargin = 12.0;
+    if (vMargin > 110.0) vMargin = 110.0;
+    CGFloat cardH = winH - 2.0 * vMargin;
+    CGFloat yBottom = vMargin; // bottom-origin (symmetric)
+
+    CGFloat x = leftX;
+    CGFloat y = yBottom;
+    CGFloat w = MAX(240.0, cardRight - leftX);
+    CGFloat h = MAX(240.0, cardH);
 
     NSRect target = NSMakeRect(x, y, w, h);
     if (!NSEqualRects(self.containerView.frame, target)) {
