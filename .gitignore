@@ -1,0 +1,51 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# TypeScript / Node (SDK, Plugins, CLI)
+node_modules/
+dist/
+build/
+.pnpm-store/
+*.tsbuildinfo
+*.vxplugin
+
+# Secrets, Signing Keys & Local State
+*.key
+*.pem
+*.p12
+*.pfx
+*.cer
+ipc.token
+boot.lock
+state.db
+state.db-wal
+state.db-shm
+.env
+.env.*
+
+# Logs & Scratch / Recon Dumps
+*.log
+/scratch/
+/tmp/
+/dumps/
+
+# Proprietary Discord Binaries & Bundles (NEVER commit!)
+*.app/
+*.exe
+*.dll
+*.dylib
+*.so
+*.dmg
+*.asar
+phoenix-*/
+!assets/**
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

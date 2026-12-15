@@ -1,0 +1,39 @@
+name: Bug-Report
+description: Einen Fehler, Absturz oder unerwartetes Verhalten melden
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Bitte teile **niemals** Discord-Auth-Tokens oder ungefilterte Netzwerk-Mitschnitte.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Plattform
+      options:
+        - macOS (ARM64 / Apple Silicon)
+        - macOS (x64)
+        - Windows (x64)
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: phoenix_version
+    attributes:
+      label: Discord Phoenix Version
+      placeholder: "z. B. 2.0.101321 (Stable)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Beschreibung & Schritte zur Reproduktion
+      placeholder: Was ist passiert, was hast du erwartet, und wie lässt es sich reproduzieren?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redigierte Logs / Fehlermeldung
+      render: text

@@ -1,0 +1,28 @@
+name: Feature- oder Plugin-Idee
+description: Neues Feature, Plugin oder Theme-Verbesserung vorschlagen
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Hinweis: Ideen mit Selfbot- oder Automatisierungs-Verhalten (Auto-Messaging, Scraping, Rate-Limit-Bypass) werden nicht umgesetzt.
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Betroffener Bereich
+      options:
+        - Schicht 0 (Loader / Installer / Safe-Mode)
+        - Schicht 1 (Netzwerk / State / Daten-Plugin)
+        - Schicht 2 (Native Hooks / Mana-Themes)
+        - Schicht 3 (Plugin-API / QuickJS / UI)
+        - Dokumentation / Tooling
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Beschreibung & Nutzen
+      placeholder: Welches Problem löst die Idee? Falls es ein Vencord-Vorbild gibt, gerne nennen.
+    validations:
+      required: true
