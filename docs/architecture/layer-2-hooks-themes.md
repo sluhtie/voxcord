@@ -93,14 +93,15 @@ Loading unsigned remote offsets and patching machine code is a severe **Remote C
 
 ## 5. Mana Theme Engine (`voxcord-theme`)
 
-Phase 2 delivers fast, crash-safe theming for GPUI without CSS:
+Phase 2 delivers fast, crash-safe theming for GPUI without CSS — **and with zero inline code hooks**:
 
-### Technical Approach
-1. **Phase 0 Discovery (`Exp 0.4`):** Determine whether `mana-gpui-tokens` stores semantic tokens (`background-primary`, `text-muted`, …) as:
-   - a static palette/table in memory → **direct data patch + GPUI redraw trigger** (best case: 0% render-loop overhead), or
-   - a dynamic resolver function `resolve_token(theme_id, token_id) -> Hsla` → **minimal hook** reading an `AtomicPtr` to a lock-free override array (`[Option<Hsla>; NUM_TOKENS]`).
-2. **Live Reload:** A file watcher (`notify` crate) monitors `Voxcord/themes/`. Saving a `.toml` file re-parses and validates it, atomically swaps the override table, and triggers a window redraw.
-3. **Unknown-Build Fallback:** If the Mana hook temporarily degrades on a newly released Phoenix build, native `ClientTheme` presets unlocked via Layer 1 remain functional.
+### Technical Approach (Confirmed in `Exp 0.4`)
+1. **Writable Static Theme Table (`LazyLock<[ThemeTokens; 4]>`):** Confirmed in [Exp 0.4](../recon/exp-0.4-results.md) on macOS ARM64 (`2.0.101321`):
+   - `mana-gpui-tokens` parses an embedded 4-theme JSON catalog (`dark`, `light`, `midnight`, `darker`; **752 semantic color tokens** each) into a single **writable `__DATA,__data` array** (`4 × 3,112 bytes = 12,448 bytes`, guarded by an adjacent `OnceLock` state word).
+   - Each theme's `Colors` block starts at offset `+0x60` and stores **752 contiguous packed `u32` (`0xRRGGBBAA`)** color entries.
+   - **Direct Data Patch (0% render-loop overhead, zero W^X/ABI hooks):** Once initialized, `voxcord-theme` backs up stock defaults and overwrites target `u32` color slots directly in writable RAM, then triggers a GPUI window redraw.
+2. **Live Reload:** A file watcher (`notify` crate) monitors `Voxcord/themes/`. Saving a `.toml` file re-parses and validates it, writes updated `0xRRGGBBAA` slots to the active theme struct, and triggers a redraw.
+3. **Unknown-Build Fallback:** If `sigscan` / `offsets.json` has not yet published offsets for a brand-new Phoenix build, `voxcord-theme` cleanly degrades while native `ClientTheme` presets unlocked via Layer 1 remain functional.
 
 ---
 

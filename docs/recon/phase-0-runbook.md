@@ -114,9 +114,12 @@ Retained `.rs` paths and Rust type names let us locate Mana token resolution and
 6. Re-run the prototype against the **next** Phoenix update to prove cross-build survival!
 
 ### Results to Record
-- [ ] Documented memory layout of `mana-gpui-tokens` (data patch vs. resolver hook).
-- [ ] Selected hook backend (`frida-gum` vs. custom engine).
-- [ ] Proof that `sigscan` survives at least one real Phoenix update automatically.
+> **macOS ARM64 Results Recorded:** See [exp-0.4-results.md](exp-0.4-results.md) (December 15, 2026). Windows x64 parity and cross-update test pending.
+
+- [x] Documented memory layout of `mana-gpui-tokens`: **Pure Data Patch confirmed!** Writable `LazyLock<[ThemeTokens; 4]>` in `__DATA,__data` (`rva = 0x141d7e58`, stride `3,112` bytes, `752 × u32` packed `0xRRGGBBAA` colors at `+0x60`), fed from an embedded 223 KB JSON catalog (`4` themes: `dark`, `light`, `midnight`, `darker`).
+- [x] Selected hook backend: **Zero hook engine required for Mana themes** (direct writable `__DATA` patch + redraw); native hook engine deferred to Phase 3 UI slots.
+- [x] Prototype `sigscan` script verified (`matches == 1` in ~7.4 s on macOS ARM64): [tools/sigscan/macho_sigscan.py](../../tools/sigscan/macho_sigscan.py).
+- [ ] Proof that `sigscan` survives at least one real Phoenix update automatically + Windows PE/x64 parity.
 
 ---
 
