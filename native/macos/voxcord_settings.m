@@ -357,12 +357,21 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
                          (int)buf[((((py) * dw) + (px)) * 4) + 2])) / 3)
 
     int my = dh / 2;
-    int cardBr = VOXBR(dw / 2, my);
+    // Threshold anchored to the DIM BACKDROP (the near-black overlay Discord paints around the
+    // modal), which is the darkest thing on the row — NOT a single center pixel. A center sample
+    // can land on bright panel content (an indigo button, white text) and spike the threshold,
+    // which then drops the dark sidebar out of the run and makes the detected card-left — and the
+    // whole panel — jump every frame (the "panel springs back and forth while scrolling" bug).
+    int rowMin = 255, rowMax = 0;
+    for (int x = 0; x < dw; x++) {
+        int b = VOXBR(x, my);
+        if (b < rowMin) rowMin = b;
+        if (b > rowMax) rowMax = b;
+    }
+    if (rowMax - rowMin < 12) { free(buf); self.detectedModalValid = NO; return 0; } // flat row: no card
+    int dimThr = rowMin + 8;
 
-    // Widest contiguous "card-bright" run on the middle row. The dimmed backdrop (the overlay
-    // Discord paints around the modal) sits well below card brightness.
-    int dimThr = cardBr * 55 / 100;
-    if (dimThr < 10) dimThr = 10;
+    // Widest contiguous "card" run on the middle row (every card element sits above the dim backdrop).
     int bestL = -1, bestR = -1, runStart = -1;
     for (int x = 0; x < dw; x++) {
         int b = VOXBR(x, my);
@@ -374,8 +383,9 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
         }
     }
     if (runStart >= 0 && (dw - 1 - runStart) > (bestR - bestL)) { bestL = runStart; bestR = dw - 1; }
+    if (bestL < 0) { free(buf); self.detectedModalValid = NO; return 0; }
 
-    int runW = (bestL >= 0) ? (bestR - bestL + 1) : 0;
+    int runW = bestR - bestL + 1;
     // Darkest point in each side margin = the dim backdrop, if any. Scanning the whole strip (not
     // one fixed offset) stays robust however THIN the margin is: on narrow windows the modal nearly
     // fills the width but still has a thin dim ring, which a fixed-offset probe would miss.
@@ -383,17 +393,18 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     for (int x = 1; x < bestL && x < dw; x++) { int b = VOXBR(x, my); if (b < leftMarginBr) leftMarginBr = b; }
     for (int x = bestR + 1; x < dw - 1; x++) { int b = VOXBR(x, my); if (b < rightMarginBr) rightMarginBr = b; }
 
-    // A settings modal is present iff the bright card does NOT reach either window edge (a dim
-    // backdrop ring surrounds it) AND those margins are clearly dimmer than the card. When settings
-    // are closed, normal Discord content runs to the window edge, so the edge-clear test fails; our
-    // own floating panel also fails it on the right (normal, non-dim Discord beside it).
+    // A settings modal is present iff the card does NOT reach either window edge (a dim backdrop
+    // ring surrounds it) AND those margins drop back to backdrop level. When settings are closed,
+    // normal Discord content runs to the window edge, so the edge-clear test fails; our own floating
+    // panel also fails on the right (normal, non-dim Discord beside it).
     int edgeTol = 3;
+    int dimCeil = rowMin + 7; // "this pixel is backdrop, not card"
     BOOL leftClear = bestL >= edgeTol;
     BOOL rightClear = bestR <= dw - 1 - edgeTol;
-    BOOL leftDim = leftClear && (leftMarginBr < cardBr * 62 / 100);
-    BOOL rightDim = rightClear && (rightMarginBr < cardBr * 62 / 100);
+    BOOL leftDim = leftClear && (leftMarginBr <= dimCeil);
+    BOOL rightDim = rightClear && (rightMarginBr <= dimCeil);
     BOOL widthOK = runW > (dw * 25 / 100) && runW < (dw * 99 / 100);
-    BOOL isModal = leftDim && rightDim && widthOK && cardBr > 18;
+    BOOL isModal = leftDim && rightDim && widthOK;
 
     static int64_t s_lastLogMs = 0;
     int64_t tnow = now_ms();
@@ -401,8 +412,8 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
         s_lastLogMs = tnow;
         char logbuf[240];
         snprintf(logbuf, sizeof(logbuf),
-                 "modal-detect: iw=%zu ih=%zu card=%d thr=%d run=[%d,%d] w=%d lMargin=%d rMargin=%d -> modal=%d",
-                 iw, ih, cardBr, dimThr, bestL, bestR, runW, leftMarginBr, rightMarginBr, (int)isModal);
+                 "modal-detect: iw=%zu ih=%zu rmin=%d rmax=%d thr=%d run=[%d,%d] w=%d lM=%d rM=%d -> modal=%d",
+                 iw, ih, rowMin, rowMax, dimThr, bestL, bestR, runW, leftMarginBr, rightMarginBr, (int)isModal);
         voxcord_log(logbuf);
     }
 
@@ -517,7 +528,12 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     NSRect target = NSMakeRect(x, y, w, h);
     self.lastPanelFrame = target;
     self.lastModalFrame = NSMakeRect(cardLeft, yBottom, cardW, cardH);
-    if (!NSEqualRects(self.containerView.frame, target)) {
+    // Dead-band: only actually move the view when the target shifts by more than 2pt. Sub-pixel
+    // detection noise frame-to-frame would otherwise re-lay-out the panel constantly (visible
+    // jitter); a real resize/scroll easily clears 2pt.
+    NSRect cur = self.containerView.frame;
+    if (fabs(cur.origin.x - target.origin.x) > 2.0 || fabs(cur.origin.y - target.origin.y) > 2.0 ||
+        fabs(cur.size.width - target.size.width) > 2.0 || fabs(cur.size.height - target.size.height) > 2.0) {
         self.containerView.frame = target;
     }
 }
