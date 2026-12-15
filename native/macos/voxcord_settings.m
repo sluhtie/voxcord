@@ -48,6 +48,10 @@ typedef struct __attribute__((packed)) {
 //     +0xa3      : is_danger (u8)
 //   tag = 2: Category Heading
 //     +0x08..0x20: title (SharedString)
+//   tag = 5: Expanded group = the SELECTED category that has sub-pages (e.g. "Account")
+//     +0x08..0x20: Vec of sub-nav ids, +0x20..0x38: Vec of sub-nav children
+//     +0x38..0x50: id (SharedString, e.g. "us-Account")
+//     +0x50      : Box<SidebarListEntry> — the group's own header row (a normal tag-0 row)
 //   tag = 7: Horizontal Separator
 typedef struct {
     uint8_t raw[168];
@@ -61,6 +65,10 @@ typedef void (*PushEntryFn)(void *vec, PhoenixSidebarEntry *entry);
 // ---- Globals ----
 
 static PushEntryFn g_orig_push_entry = NULL;
+// drop_in_place::<SidebarListEntry> (rva 0x2da208) — the exact function Vec::push's own unwind
+// landing pad calls on the entry. Used to dispose of a group entry we replace (see hook_push_entry).
+typedef void (*DropEntryFn)(PhoenixSidebarEntry *entry);
+static DropEntryFn g_drop_entry = NULL;
 static char g_ui_base_url[256] = "http://127.0.0.1:18445";
 
 static volatile int g_active_voxcord_tab = 0; // 0=none, 1=overview, 2=plugins, 3=themes
@@ -175,6 +183,8 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 
 // ---- Native Embedded WKWebView Panel Inside Discord's NSWindow ----
 
+static void voxcord_nudge_sidebar_render(void);
+
 @interface VoxcordEmbeddedPanel : NSObject <WKScriptMessageHandler>
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, strong) NSView *containerView;
@@ -219,6 +229,8 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 // sizes — it does NOT scale with the card width. Scaling it (the old bug) made the panel start too
 // far left on smaller windows and overlap the sidebar.
 #define VOX_CARD_SIDEBAR_W 256.0
+// Exact distance from the card's 1px left rim to the content pane (measured, window-size independent).
+#define VOX_SIDEBAR_FROM_RIM 254.0
 #define VOX_CARD_H_MARGIN 45.0 // min horizontal margin when the card shrinks
 // Vertical margin scales ~linearly with window height (fit to measured sizes):
 //   vMargin ≈ 0.095*H - 50  (≈66 at 1220, ≈45 at 1000, ≈34 at 880), clamped.
@@ -277,6 +289,10 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
                         if (g_last_voxcord_click_ms < clickAt - 10) {
                             g_active_voxcord_tab = 0;
                             [weakSelf hidePanel];
+                            // Discord may already have re-rendered the sidebar (for its own click)
+                            // while our tab was still active; re-render once more so its row gets the
+                            // highlight and ours loses it right away.
+                            voxcord_nudge_sidebar_render();
                         }
                     });
                 }
@@ -613,18 +629,12 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
             }
             free(col);
         }
-        // Sidebar/content divider: first column that switches from sidebar bg to content bg (median of 5 rows).
-        for (int k = 0; k < 5; k++) {
-            cand[k] = -1;
-            int yy = (int)lround((cardTopFromTop + h * (0.3 + 0.1 * k)) * fy);
-            int n = vox_read_strip(img, CGRectMake(estCL - 10, yy, 21, 1), strip, 64);
-            if (n != 21 || strip[n - 1] - strip[0] < 4) continue;
-            // First FULLY content-coloured column (Discord's boundary column is a blended edge pixel).
-            int span = strip[n - 1] - strip[0];
-            int thr = strip[n - 1] - (span / 5 > 2 ? span / 5 : 2);
-            for (int i = 0; i < n; i++) if (strip[i] >= thr) { cand[k] = estCL - 10 + i; break; }
-        }
-        const int contentL = vox_median_valid(cand, 5, 3);
+        // Sidebar/content divider: Discord's settings sidebar is exactly 254pt wide measured from the
+        // card's left rim (verified at 1250/1499/1557/1844/2167px windows). Deriving the divider from the
+        // left rim — which our panel never covers — is pixel-exact and immune to the sidebar's own
+        // scrollbar (it appears in the gutter right before the divider while scrolling and used to be
+        // mistaken for the content edge, after which our panel covered the gutter and stayed there).
+        const int contentL = (leftRim >= 0) ? leftRim + (int)lround(VOX_SIDEBAR_FROM_RIM * fx) : -1;
 
         if (leftRim >= 0 && topRim >= 0 && botRim > topRim + 200 && contentL > leftRim + 60) {
             const int rightRim = (int)iw - 1 - leftRim;
@@ -913,6 +923,23 @@ static const uintptr_t g_voxcord_click_vtable[6] = {
     (uintptr_t)voxcord_row_clicked,
 };
 
+static void voxcord_call_noop(void *self_ptr) {
+    (void)self_ptr;
+}
+
+// Zero-sized, do-nothing Box<dyn Fn> — placeholder left inside a group's header Box after we moved
+// the real header row out of it.
+static const uintptr_t g_voxcord_noop_vtable[6] = {
+    (uintptr_t)voxcord_drop_noop,
+    (uintptr_t)0,
+    (uintptr_t)8,
+    (uintptr_t)voxcord_call_noop,
+    (uintptr_t)voxcord_call_noop,
+    (uintptr_t)voxcord_call_noop,
+};
+
+static bool g_logged_group_collapse = false;
+
 // ---- Hooked Vec<SidebarListEntry>::push ----
 
 static PhoenixSidebarEntry make_separator_entry(void) {
@@ -979,6 +1006,50 @@ static void hook_push_entry(void *vec, PhoenixSidebarEntry *entry) {
 
     uint32_t tag = 0;
     memcpy(&tag, &entry->raw[0], sizeof(tag));
+
+    // While a VOXCORD page is shown, Discord still believes its last real page is selected and keeps
+    // highlighting it (double highlight). Plain rows (tag 0): just clear their selected flag.
+    if (g_active_voxcord_tab != 0 && tag == 0) {
+        entry->raw[0xa2] = 0; // is_selected
+    }
+    // A selected category WITH sub-pages (e.g. "Account") is not a flagged row but an expanded group
+    // (tag 5) that always draws as selected, sub-items included. Collapse it into its own header row:
+    // push the header (Discord's real row — label, icon, click-to-navigate) unselected, and dispose
+    // of the rest of the group exactly like Discord would.
+    if (g_active_voxcord_tab != 0 && tag == 5 && g_drop_entry) {
+        PhoenixSidebarEntry *header = NULL;
+        memcpy(&header, &entry->raw[0x50], sizeof(header));
+        uint32_t header_tag = 0xffffffff;
+        void *header_vtable = NULL;
+        if (header) {
+            memcpy(&header_tag, &header->raw[0], sizeof(header_tag));
+            memcpy(&header_vtable, &header->raw[0x58], sizeof(header_vtable));
+        }
+        if (header && header_tag <= 1 && header_vtable) {
+            // Move the header row out of its Box: `row` now owns its strings, badge and click closure.
+            PhoenixSidebarEntry row;
+            memcpy(&row, header, sizeof(row));
+            row.raw[0xa2] = 0; // is_selected
+            // Leave a resource-free row behind in the Box so dropping the group can't double-free.
+            PhoenixSharedString empty = make_inline_shared_string("");
+            memcpy(&header->raw[0x08], &empty, sizeof(empty));   // id
+            memcpy(&header->raw[0x20], &empty, sizeof(empty));   // label
+            memset(&header->raw[0x38], 0, 24);                   // badge = None
+            header->raw[0x38] = 0xff;
+            void *noop_data = (void *)&g_click_ctxs[0];
+            const void *noop_vtable = (const void *)g_voxcord_noop_vtable;
+            memcpy(&header->raw[0x50], &noop_data, sizeof(noop_data));
+            memcpy(&header->raw[0x58], &noop_vtable, sizeof(noop_vtable));
+            memset(&header->raw[0x70], 0, 8);                    // Option<..> = None
+            g_orig_push_entry(vec, &row);
+            g_drop_entry(entry); // the group (sub-nav, children, id, now-empty header Box)
+            if (!g_logged_group_collapse) {
+                g_logged_group_collapse = true;
+                voxcord_log("collapsed Discord's selected settings group while a Voxcord page is shown");
+            }
+            return;
+        }
+    }
 
     if (tag == 0) {
         // Borrow a normal row's valid icon ID (first non-logout row)
@@ -1147,6 +1218,17 @@ static void voxcord_native_init(void) {
         return;
     }
     void *target = (void *)((uintptr_t)hdr + (uintptr_t)rva);
+
+    // drop_in_place::<SidebarListEntry>: only used if its prologue matches this Discord build.
+    {
+        const uint32_t *d = (const uint32_t *)((uintptr_t)hdr + (uintptr_t)0x2da208ULL);
+        static const uint32_t expect[5] = { 0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xb9400008, 0x51000909 };
+        if (memcmp(d, expect, sizeof(expect)) == 0) {
+            g_drop_entry = (DropEntryFn)(uintptr_t)d;
+        } else {
+            voxcord_log("entry drop fn prologue mismatch; selected-group collapse disabled");
+        }
+    }
 
     void *tramp = NULL;
     if (install_arm64_hook(target, (void *)hook_push_entry, &tramp)) {
