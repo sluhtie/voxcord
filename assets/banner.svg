@@ -91,33 +91,28 @@
 
     <path d="M230 156L245 188L230 212L215 188L230 156Z" fill="url(#core-spark)"/>
 
-    <!-- Top Status Pill -->
-    <rect x="420" y="94" width="336" height="32" rx="16" fill="#14192B" stroke="#334155" stroke-opacity="0.7" stroke-width="1"/>
-    <circle cx="440" cy="110" r="4.5" fill="#FF6B4A"/>
-    <text x="456" y="114.5" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5" font-weight="600" letter-spacing="1.4">DISCORD PHOENIX · RUST + GPUI</text>
-
     <!-- Main Wordmark -->
-    <text x="418" y="218" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="96" font-weight="800" letter-spacing="6">VOXCORD</text>
+    <text x="418" y="188" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="96" font-weight="800" letter-spacing="6">VOXCORD</text>
 
     <!-- Gradient Divider Bar -->
-    <rect x="420" y="242" width="180" height="4" rx="2" fill="url(#accent-line)"/>
+    <rect x="420" y="212" width="180" height="4" rx="2" fill="url(#accent-line)"/>
 
     <!-- Tagline -->
-    <text x="420" y="286" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="24" font-weight="500" letter-spacing="0.4">Native client mod, plugins &amp; Mana themes for Discord Phoenix</text>
+    <text x="420" y="256" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="24" font-weight="500" letter-spacing="0.4">Native client mod, plugins &amp; Mana themes for Discord Phoenix</text>
 
     <!-- Bottom Feature Chips -->
     <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="500" text-anchor="middle">
-      <rect x="420" y="316" width="156" height="32" rx="8" fill="#131829" stroke="#6366F1" stroke-opacity="0.4" stroke-width="1"/>
-      <text x="498" y="336.5" fill="#C7D2FE">QuickJS Plugins</text>
+      <rect x="420" y="286" width="156" height="32" rx="8" fill="#131829" stroke="#6366F1" stroke-opacity="0.4" stroke-width="1"/>
+      <text x="498" y="306.5" fill="#C7D2FE">QuickJS Plugins</text>
 
-      <rect x="588" y="316" width="132" height="32" rx="8" fill="#131829" stroke="#D946EF" stroke-opacity="0.4" stroke-width="1"/>
-      <text x="654" y="336.5" fill="#F5D0FE">Mana Themes</text>
+      <rect x="588" y="286" width="132" height="32" rx="8" fill="#131829" stroke="#D946EF" stroke-opacity="0.4" stroke-width="1"/>
+      <text x="654" y="306.5" fill="#F5D0FE">Mana Themes</text>
 
-      <rect x="732" y="316" width="166" height="32" rx="8" fill="#131829" stroke="#FF6B4A" stroke-opacity="0.4" stroke-width="1"/>
-      <text x="815" y="336.5" fill="#FED7AA">macOS &amp; Windows</text>
+      <rect x="732" y="286" width="166" height="32" rx="8" fill="#131829" stroke="#FF6B4A" stroke-opacity="0.4" stroke-width="1"/>
+      <text x="815" y="306.5" fill="#FED7AA">macOS &amp; Windows</text>
 
-      <rect x="910" y="316" width="96" height="32" rx="8" fill="#131829" stroke="#334155" stroke-opacity="0.75" stroke-width="1"/>
-      <text x="958" y="336.5" fill="#94A3B8">GPL-3.0</text>
+      <rect x="910" y="286" width="96" height="32" rx="8" fill="#131829" stroke="#334155" stroke-opacity="0.75" stroke-width="1"/>
+      <text x="958" y="306.5" fill="#94A3B8">GPL-3.0</text>
     </g>
 
     <!-- Decorative Corner Accent (Right) -->
