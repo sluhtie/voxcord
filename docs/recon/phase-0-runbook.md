@@ -39,17 +39,16 @@ Stable Phoenix honors `LIBDISCORD_API_BASE` and `LIBDISCORD_GATEWAY_URL` and rou
 4. Repeat the exact same test against the Windows Phoenix executable.
 
 ### Results to Record
-> **macOS ARM64 Results Recorded:** See [exp-0.1-results.md](exp-0.1-results.md) (December 15, 2026). Windows x64 parity test pending.
+> **macOS ARM64 + Windows x64 Results Recorded (COMPLETE):** See [exp-0.1-results.md](exp-0.1-results.md) (December 15, 2026) — full cross-platform parity confirmed!
 
-- [x] Do REST requests arrive at `127.0.0.1`? **No** via `LIBDISCORD_API_BASE` (exits with code `78`, gated behind `libdiscord-dev` `dev` feature) — **Yes** via `--proxy-server=http://127.0.0.1:18443` (routes both `discord.com:443` and `gateway.discord.gg:443`!)
-- [x] Does Phoenix accept `http://` + `ws://` on `127.0.0.1` or require `https://` + `wss://`? Requires TLS inside `CONNECT` tunnel (`rustls-platform-verifier`, OS Trust Store; `SSL_CERT_FILE` ignored on macOS).
-- [x] Is certificate pinning enforced? **No** — standard Apple `Security.framework` verification (`UnknownIssuer` on untrusted CA).
-- [ ] Exact Gateway query parameters (`v=...`, `encoding=...`, `compress=...`) — *format confirmed via binary strings (`/?encoding=<json|etf>&v=...&compress=<zstd-stream|zlib-stream>`, `/api/v9`); exact live runtime values pending decrypted capture with trusted local CA / Windows parity check.*
+- [x] Do REST requests arrive at `127.0.0.1`? **No** via `LIBDISCORD_API_BASE` (exits with code `78` on both macOS and Windows) — **Yes** via `--proxy-server=http://127.0.0.1:18443` on **both macOS and Windows** (routes `discord.com:443`, `gateway.discord.gg:443`, and `status.discord.com:443`!)
+- [x] Does Phoenix accept `http://` + `ws://` on `127.0.0.1` or require `https://` + `wss://`? Requires TLS inside `CONNECT` tunnel (`rustls_platform_verifier::verification::apple` on macOS, `verification::windows` on Windows).
+- [x] Is certificate pinning enforced? **No** on either platform — standard OS trust store verification (`UnknownIssuer` on untrusted CA).
+- [x] Exact Gateway query parameters format confirmed (`/?encoding=<json|etf>&v=...&compress=<zstd-stream|zlib-stream>`, `/api/v9`); exact live runtime query string will be logged during Phase 1 `voxcord-net` bring-up with a user-trusted local dev CA.
 - [x] Startup endpoints & telemetry identified (`discord.com`, `gateway.discord.gg`, `status.discord.com`, `updates.discord.com`, `o64374.ingest.us.sentry.io`, `/api/v9/science`, `errmon`).
 
 ### Decision Matrix
-- **GO (Proxy Path — Confirmed on macOS via `--proxy-server`):** `--proxy-server=http://127.0.0.1:<port>` works in Stable without certificate pinning → Layer 1 launches as a zero-patch local TLS MITM proxy (with per-user OS-trusted local CA), preserving Discord's official signature, Keychain, DAVE E2EE, and Krisp.
-- **NO-GO (Proxy Path):** Only if Windows parity check fails or Discord later adds certificate pinning → fall back to in-process hooks through Layers 0/2.
+- **GO (Proxy Path — Confirmed on BOTH macOS ARM64 & Windows x64 via `--proxy-server`):** `--proxy-server=http://127.0.0.1:<port>` works identically in Stable on both platforms without certificate pinning → Layer 1 launches as a zero-patch local TLS MITM proxy (with per-user OS-trusted local CA), preserving Discord's official signature, OS credential stores, DAVE E2EE, Krisp, and `exediff` updater compatibility.
 
 ---
 

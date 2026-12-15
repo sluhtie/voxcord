@@ -42,7 +42,7 @@ This master plan is the central coordination document. Detailed engineering spec
 | | [specs/security-and-testing.md](specs/security-and-testing.md) | Threat model, token/PII redaction, Ed25519 verification, `voxcord-mock-discord` harness |
 | **Recon & Tests** | [recon/phoenix-2.0.101321.md](recon/phoenix-2.0.101321.md) | Complete technical recon report for macOS build `2.0.101321` |
 | | [recon/phase-0-runbook.md](recon/phase-0-runbook.md) | Step-by-step experimental runbook & go/no-go criteria for `Exp 0.1`–`Exp 0.5` |
-| | [recon/exp-0.1-results.md](recon/exp-0.1-results.md) | Empirical results for `Exp 0.1` (macOS ARM64): `--proxy-server` GO, `LIBDISCORD_*` NO-GO |
+| | [recon/exp-0.1-results.md](recon/exp-0.1-results.md) | Empirical results for `Exp 0.1` (**macOS ARM64 & Windows x64**): `--proxy-server` GO on both platforms, `LIBDISCORD_*` NO-GO |
 | | [recon/exp-0.2-results.md](recon/exp-0.2-results.md) | Empirical results for `Exp 0.2` (macOS ARM64): APFS clone + `LC_LOAD_DYLIB` GO, Keychain fallback & Krisp trade-off |
 | | [recon/exp-0.4-results.md](recon/exp-0.4-results.md) | Static analysis & `sigscan` results for `Exp 0.4` (macOS ARM64): writable `__DATA` Mana table (`4 × 752` `u32` RGBA), pure data patch GO |
 
