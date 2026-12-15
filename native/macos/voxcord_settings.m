@@ -100,6 +100,46 @@ static int vox_col_median(const uint8_t *buf, int dw, int col, int y0, int y1) {
     return k ? v[k / 2] : 0;
 }
 
+// Reads per-pixel brightness of a thin FULL-RESOLUTION strip of `img` (a 1px row or 1px column),
+// top-to-bottom / left-to-right. `r` is in image pixels, origin top-left (the convention of
+// CGImageCreateWithImageInRect). Returns the number of samples written (0 on failure).
+static int vox_read_strip(CGImageRef img, CGRect r, int *out, int maxn) {
+    CGRect bounds = CGRectMake(0, 0, (CGFloat)CGImageGetWidth(img), (CGFloat)CGImageGetHeight(img));
+    r = CGRectIntersection(CGRectIntegral(r), bounds);
+    if (CGRectIsEmpty(r)) return 0;
+    int w = (int)r.size.width, h = (int)r.size.height, n = w * h;
+    if (n <= 0 || n > maxn) return 0;
+    CGImageRef sub = CGImageCreateWithImageInRect(img, r);
+    if (!sub) return 0;
+    uint8_t *px = (uint8_t *)calloc((size_t)n * 4, 1);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef c = px ? CGBitmapContextCreate(px, w, h, 8, (size_t)w * 4, cs,
+                                                (CGBitmapInfo)kCGImageAlphaPremultipliedLast)
+                        : NULL;
+    CGColorSpaceRelease(cs);
+    if (!c) { free(px); CGImageRelease(sub); return 0; }
+    CGContextDrawImage(c, CGRectMake(0, 0, w, h), sub); // memory is top-down: row 0 == top
+    CGContextRelease(c);
+    CGImageRelease(sub);
+    for (int i = 0; i < n; i++) out[i] = ((int)px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2]) / 3;
+    free(px);
+    return n;
+}
+
+static int vox_cmp_int(const void *a, const void *b) {
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+
+// Median of the valid (>= 0) entries; -1 if fewer than `minValid`.
+static int vox_median_valid(int *v, int n, int minValid) {
+    int tmp[16], k = 0;
+    for (int i = 0; i < n && k < 16; i++) if (v[i] >= 0) tmp[k++] = v[i];
+    if (k < minValid) return -1;
+    qsort(tmp, (size_t)k, sizeof(int), vox_cmp_int);
+    return tmp[k / 2];
+}
+
 static void voxcord_log(const char *msg) {
     FILE *f = fopen("/tmp/voxcord-native.log", "a");
     if (!f) return;
@@ -151,6 +191,9 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 @property (nonatomic, assign) BOOL detectedModalValid;
 @property (nonatomic, assign) NSRect detectedModalRect; // auto-detected card (content-view coords)
 @property (nonatomic, assign) CGFloat detectedContentLeft; // auto-detected sidebar/content boundary (x)
+// Pixel-exact panel frame from the full-resolution rim refinement (content-view coords).
+@property (nonatomic, assign) BOOL detectedPanelExact;
+@property (nonatomic, assign) NSRect detectedPanelRect;
 @property (nonatomic, assign) int64_t lastDetectMs;
 @property (nonatomic, assign) BOOL loggedCaptureState;
 @property (nonatomic, assign) int modalGoneCount; // consecutive "no modal" detections (debounce)
@@ -184,7 +227,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 // Card corner radius (the modal's rounded corners); we round our panel's right corners to match.
 // Note: Discord's native settings header keeps showing the last *real* page title ("Account") for
 // our injected category, so the panel draws its own matching header bar (title + X) instead.
-#define VOX_CARD_RADIUS 8.0
+#define VOX_CARD_RADIUS 11.0  // measured: Discord's card rim curves with r≈11.5; panel sits inside it
 
 @implementation VoxcordEmbeddedPanel
 
@@ -368,11 +411,12 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
                                               (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(colorSpace);
     if (!bctx) { free(buf); CGImageRelease(img); return -1; }
-    CGContextTranslateCTM(bctx, 0, dh); // flip so buf row 0 == TOP of the window
-    CGContextScaleCTM(bctx, 1.0, -1.0);
+    // No CTM flip: a CGBitmapContext's memory is already top-down (buf row 0 == TOP of the window)
+    // when the image is drawn upright. (A flip here used to mirror the analysis vertically; that went
+    // unnoticed only because the modal's top and bottom margins are almost equal.)
     CGContextDrawImage(bctx, CGRectMake(0, 0, dw, dh), img);
     CGContextRelease(bctx);
-    CGImageRelease(img);
+    // `img` is kept until the end: the full-resolution rim refinement below reads from it.
 
 #define VOXBR(px, py) ((((int)buf[((((py) * dw) + (px)) * 4)] + \
                          (int)buf[((((py) * dw) + (px)) * 4) + 1] + \
@@ -390,7 +434,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
         if (b < rowMin) rowMin = b;
         if (b > rowMax) rowMax = b;
     }
-    if (rowMax - rowMin < 12) { free(buf); self.detectedModalValid = NO; return 0; } // flat row: no card
+    if (rowMax - rowMin < 12) { free(buf); CGImageRelease(img); self.detectedModalValid = NO; return 0; } // flat row: no card
     int dimThr = rowMin + 8;
 
     // Widest contiguous "card" run on the middle row (every card element sits above the dim backdrop).
@@ -405,7 +449,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
         }
     }
     if (runStart >= 0 && (dw - 1 - runStart) > (bestR - bestL)) { bestL = runStart; bestR = dw - 1; }
-    if (bestL < 0) { free(buf); self.detectedModalValid = NO; return 0; }
+    if (bestL < 0) { free(buf); CGImageRelease(img); self.detectedModalValid = NO; return 0; }
 
     int runW = bestR - bestL + 1;
     // Darkest point in each side margin = the dim backdrop, if any. Scanning the whole strip (not
@@ -439,7 +483,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
         voxcord_log(logbuf);
     }
 
-    if (!isModal) { free(buf); self.detectedModalValid = NO; return 0; }
+    if (!isModal) { free(buf); CGImageRelease(img); self.detectedModalValid = NO; return 0; }
 
     // Vertical span: the card is a RECTANGLE, so every card row's widest bright run has the SAME
     // horizontal extent as the middle row ([bestL,bestR]). A row is a card row only when its widest
@@ -496,7 +540,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     }
 
     free(buf);
-    if (ct < 0 || cb < 0 || (cb - ct) < (dh * 25 / 100)) { self.detectedModalValid = NO; return 0; }
+    if (ct < 0 || cb < 0 || (cb - ct) < (dh * 25 / 100)) { CGImageRelease(img); self.detectedModalValid = NO; return 0; }
 
 #undef VOXBR
 
@@ -510,7 +554,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     CGFloat cardBotFromTop = (CGFloat)((cb + 1) * sY);
     CGFloat yBottom = winH - cardBotFromTop;
     CGFloat h = cardBotFromTop - cardTopFromTop;
-    if ((cardRightP - cardLeftP) < 320.0 || h < 240.0) { self.detectedModalValid = NO; return 0; }
+    if ((cardRightP - cardLeftP) < 320.0 || h < 240.0) { CGImageRelease(img); self.detectedModalValid = NO; return 0; }
 
     // Exact detected sidebar/content divider, else the fixed ~256pt estimate.
     self.detectedContentLeft = (contentLeftDs >= 0)
@@ -519,6 +563,97 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 
     self.detectedModalRect = NSMakeRect(cardLeftP, yBottom, cardRightP - cardLeftP, h);
     self.detectedModalValid = YES;
+
+    // ---- Full-resolution refinement ----
+    // Everything above runs on a ~480px-wide downsample (several window px per sample), so its edges
+    // are only ~±2px accurate: enough to leave a 1px sliver under the card's top rim or to poke into
+    // the card's 1px rounded rim at the corners. Re-measure Discord's 1px card rim at FULL resolution
+    // in places our panel never covers (the card's left edge and a sidebar column), then seat the
+    // panel exactly inside it. The card is horizontally centered, so the right rim mirrors the left.
+    {
+        const double fx = (double)iw / winW, fy = (double)ih / winH; // window points -> image px
+        const int estL = (int)lround(cardLeftP * fx);
+        const int estTop = (int)lround(cardTopFromTop * fy);
+        const int estBot = (int)lround(cardBotFromTop * fy) - 1;
+        const int estCL = (int)lround(self.detectedContentLeft * fx);
+        int strip[64];
+        int cand[5];
+
+        // Left rim: first pixel clearly brighter than the backdrop, scanning into the card (5 rows, median).
+        for (int k = 0; k < 5; k++) {
+            cand[k] = -1;
+            int yy = (int)lround((cardTopFromTop + h * (0.3 + 0.1 * k)) * fy);
+            int n = vox_read_strip(img, CGRectMake(estL - 16, yy, 32, 1), strip, 64);
+            if (n != 32) continue;
+            for (int i = 1; i < n; i++) if (strip[i] > strip[0] + 12) { cand[k] = estL - 16 + i; break; }
+        }
+        const int leftRim = vox_median_valid(cand, 5, 3);
+        const int sideX = (leftRim >= 0 ? leftRim : estL) + 120; // a column inside the sidebar
+
+        // Top / bottom rim: scan the WHOLE sidebar column (Discord-owned, never under our panel) for
+        // the rim's signature — a 1px line clearly brighter than both neighbours, with dark backdrop
+        // on the outside and several uniform rows of card background on the inside. Independent of
+        // the coarse estimate (which dimmed DM-list rows touching the card's edge can throw off).
+        int topRim = -1, botRim = -1;
+        {
+            int *col = (int *)calloc(ih, sizeof(int));
+            int n = col ? vox_read_strip(img, CGRectMake(sideX, 0, 1, (CGFloat)ih), col, (int)ih) : 0;
+            const int K = 8; // uniform inner rows required
+            for (int i = 2; i + K + 1 < n && topRim < 0; i++) {
+                if (col[i] < col[i - 1] + 12 || col[i] < col[i + 1] + 12 || col[i - 1] > 14) continue;
+                int lo = 255, hi = 0;
+                for (int j = i + 1; j <= i + K; j++) { if (col[j] < lo) lo = col[j]; if (col[j] > hi) hi = col[j]; }
+                if (hi - lo <= 6 && lo >= col[i - 1] + 4) topRim = i;
+            }
+            for (int i = n - 3; i - K - 1 >= 0 && botRim < 0; i--) {
+                if (col[i] < col[i - 1] + 12 || col[i] < col[i + 1] + 12 || col[i + 1] > 14) continue;
+                int lo = 255, hi = 0;
+                for (int j = i - K; j <= i - 1; j++) { if (col[j] < lo) lo = col[j]; if (col[j] > hi) hi = col[j]; }
+                if (hi - lo <= 6 && lo >= col[i + 1] + 4) botRim = i;
+            }
+            free(col);
+        }
+        // Sidebar/content divider: first column that switches from sidebar bg to content bg (median of 5 rows).
+        for (int k = 0; k < 5; k++) {
+            cand[k] = -1;
+            int yy = (int)lround((cardTopFromTop + h * (0.3 + 0.1 * k)) * fy);
+            int n = vox_read_strip(img, CGRectMake(estCL - 10, yy, 21, 1), strip, 64);
+            if (n != 21 || strip[n - 1] - strip[0] < 4) continue;
+            // First FULLY content-coloured column (Discord's boundary column is a blended edge pixel).
+            int span = strip[n - 1] - strip[0];
+            int thr = strip[n - 1] - (span / 5 > 2 ? span / 5 : 2);
+            for (int i = 0; i < n; i++) if (strip[i] >= thr) { cand[k] = estCL - 10 + i; break; }
+        }
+        const int contentL = vox_median_valid(cand, 5, 3);
+
+        if (leftRim >= 0 && topRim >= 0 && botRim > topRim + 200 && contentL > leftRim + 60) {
+            const int rightRim = (int)iw - 1 - leftRim;
+            // Panel = inside the rim: rows (topRim, botRim), columns [contentL, rightRim).
+            const int L = contentL, T = topRim + 1, R = rightRim, B = botRim;
+            if (R - L > 200) {
+                self.detectedPanelRect = NSMakeRect(L / fx, winH - B / fy, (R - L) / fx, (B - T) / fy);
+                self.detectedPanelExact = YES;
+                self.detectedContentLeft = L / fx;
+                self.detectedModalRect = NSMakeRect(leftRim / fx, winH - (botRim + 1) / fy,
+                                                    (rightRim + 1 - leftRim) / fx,
+                                                    (botRim + 1 - topRim) / fy);
+            } else {
+                self.detectedPanelExact = NO;
+            }
+        } else {
+            self.detectedPanelExact = NO;
+        }
+        static int64_t s_lastRimLogMs = 0;
+        if (tnow - s_lastRimLogMs > 1500) {
+            s_lastRimLogMs = tnow;
+            char rb[200];
+            snprintf(rb, sizeof(rb), "modal-rim: left=%d top=%d bottom=%d contentL=%d exact=%d (est L=%d T=%d B=%d CL=%d)",
+                     leftRim, topRim, botRim, contentL, (int)self.detectedPanelExact, estL, estTop, estBot, estCL);
+            voxcord_log(rb);
+        }
+    }
+
+    CGImageRelease(img);
     return 1;
 }
 
@@ -616,7 +751,15 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     CGFloat w = MAX(240.0, cardRight - leftX);
     CGFloat h = MAX(240.0, cardH);                     // panel owns the whole content pane incl. header
 
-    NSRect target = NSMakeRect(x, y, w, h);
+    // Prefer the pixel-exact frame (inside Discord's 1px card rim) from the full-resolution pass.
+    if (self.detectedModalValid && self.detectedPanelExact) {
+        NSRect p = self.detectedPanelRect;
+        x = p.origin.x; y = p.origin.y; w = p.size.width; h = p.size.height;
+    }
+    // Whole points only: a fractional frame made the container's backing colour bleed through as a
+    // 1px line along the top while WebKit snapped its content to the next pixel row.
+    CGFloat x0 = round(x), y0 = round(y), x1 = round(x + w), y1 = round(y + h);
+    NSRect target = NSMakeRect(x0, y0, x1 - x0, y1 - y0);
     self.lastPanelFrame = target;
     self.lastModalFrame = NSMakeRect(cardLeft, yBottom, cardW, cardH);
     // Dead-band: only actually move the view when the target shifts by more than 2pt. Sub-pixel

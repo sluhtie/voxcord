@@ -123,6 +123,9 @@
     --dc-hover: rgba(255,255,255,0.025);
     --dc-scroll: #66676f;       /* settings scrollbar thumb (measured from Discord Phoenix)       */
     --dc-scroll-hover: #80828b;
+    /* Header/content divider: measured on Discord as a ~2% white lift over the content bg
+       (#161a25 -> #1b1f2a) — far subtler than the row dividers. */
+    --dc-header-divider: rgba(255,255,255,0.022);
   }
   body.embedded {
     background: var(--dc-bg);
@@ -145,8 +148,12 @@
     flex: 1 1 auto; min-height: 0; overflow-y: scroll; overflow-x: hidden;
     margin: 0; padding: 0; max-width: none; display: block;
   }
+  /* Page content: a 696px column centred in the content pane, like Discord's settings pages.
+     main reserves a 14px scrollbar gutter on the right, so shift by half of it to centre on the
+     full pane (Discord centres on the full pane width). */
   body.embedded .embed-content {
-    max-width: 740px; padding: 24px 41px 80px; box-sizing: border-box;
+    width: min(696px, calc(100% - 80px)); margin: 0 auto; position: relative; left: 7px;
+    padding: 24px 0 80px; box-sizing: border-box;
   }
   body.embedded .embed-hidden { display: none !important; }
 
@@ -156,12 +163,13 @@
   body.embedded .embed-topbar {
     display: flex; align-items: center; justify-content: space-between;
     flex-shrink: 0; z-index: 30;
-    height: 52px; padding: 0 12px 0 41px; box-sizing: border-box;
+    /* Discord: 48px bar + 1px divider; title 16px from the pane edge; X centred 24.5px from it. */
+    height: 49px; padding: 0 6px 0 16px; box-sizing: border-box;
     background: var(--dc-bg);
-    border-bottom: 1px solid var(--dc-divider);   /* the header/content divider line */
+    border-bottom: 1px solid var(--dc-header-divider);   /* the header/content divider line */
   }
   .embed-topbar-title {
-    font-size: 16px; font-weight: 600; color: var(--dc-text); letter-spacing: 0;
+    font-size: 15px; font-weight: 500; color: var(--dc-text); letter-spacing: 0;
   }
   .embed-topbar-x {
     width: 36px; height: 36px; flex-shrink: 0;
