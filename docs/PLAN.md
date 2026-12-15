@@ -1,6 +1,8 @@
 # Voxcord — Architecture & Development Plan
 
-> **Status:** Phase 1 Complete + Phase 2a Implemented (8-Crate Rust Workspace, Authenticated IPC, Safe Mode, Companion Settings UI, QuickJS Plugins, TOML Theme Engine & CSS Importer — Cross-Platform CI & Security Audit Active)  
+> **Status:** Phases 0–3 implemented (macOS). 8-crate Rust workspace, authenticated IPC, Safe Mode, Companion UI, QuickJS plugins, TOML theme engine + CSS importer, isolated APFS clone + Mana theme applier, and a native **VOXCORD** settings category whose pages are shown via an **embedded panel (`WKWebView`)** seated inside Discord's settings — the approach `main` builds, chosen so the pages can be designed freely as HTML. Cross-platform CI & security audit active.
+>
+> **Branch:** a fully native, GPUI-rendered settings-content prototype (no `WKWebView`) lives on the `native-settings` branch (see its `docs/recon/phase-3b-native-content.md`); `main` ships the embeddable-panel approach.  
 > **Date:** December 15, 2026  
 > **Reference Build:** Discord Phoenix `2.0.101321` (macOS ARM64)  
 > **Initial Target Platforms:** macOS (ARM64) & Windows (x64) in parallel (Linux architecturally planned)  
@@ -201,9 +203,11 @@ Full experimental instructions live in [recon/phase-0-runbook.md](recon/phase-0-
 ---
 
 ### Phase 3: Native UI Integration
-- [ ] Dedicated "Voxcord" section integrated directly into `discord_desktop_user_settings`.
+- [x] Dedicated **VOXCORD** section (`Voxcord`, `Plugins`, `Themes`) injected into Discord Phoenix's User Settings sidebar above `Log Out` (hooked `Vec<SidebarListEntry>::push`, dynamically resolved).
+- [x] Embedded Voxcord settings pages via a `WKWebView` panel seated flush inside Discord's settings content area (isolated APFS clone only). **`main` approach** — pages are designed as HTML for full control.
+- [ ] Refine the embedded panel: exact fit to the content area across window sizes, and polished page designs (plugins, themes, settings).
 - [ ] Declarative plugin UI API: context menu items, chat bar buttons, custom badges.
-- [ ] Curated, maintainable visibility/layout toggles (replacing common CSS hide snippets).
+- [ ] (Research, `native-settings` branch) fully GPUI-native content: Discord renders the Voxcord pages itself, with click-to-toggle plugins and click-to-apply themes. Parked due to update fragility.
 
 ---
 
