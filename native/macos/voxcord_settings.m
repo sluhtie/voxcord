@@ -64,6 +64,16 @@ static char g_ui_base_url[256] = "http://127.0.0.1:18445";
 
 // External (non-static) so the page-selector asm replacement can reference it via @PAGE.
 volatile int g_active_voxcord_tab = 0; // 0=none, 1=overview, 2=plugins, 3=themes
+
+// Click action (Box<dyn Fn> data + vtable) of the row Discord currently shows as selected,
+// captured from the latest sidebar build. Replaying it after a Voxcord click makes Discord
+// redraw its settings content (equivalent to re-clicking the current category).
+typedef void (*RowClickFn)(void *self, void *a1, void *a2, void *a3, void *a4);
+static void *g_sel_data = NULL;
+static const uintptr_t *g_sel_vtable = NULL;
+static void *g_pending_sel_data = NULL;
+static const uintptr_t *g_pending_sel_vtable = NULL;
+static volatile bool g_logged_sel_replay = false;
 static volatile int64_t g_last_voxcord_click_ms = 0;
 static volatile uint16_t g_borrowed_icon = 0xa2;
 static volatile bool g_logged_inject = false;
@@ -342,11 +352,29 @@ static void voxcord_row_clicked(void *self_ptr, void *a1, void *a2, void *a3, vo
                                               }];
     });
 
+    // Our own action does not ask Discord to redraw its content area. Replay the click action
+    // of the row Discord currently has selected (same arguments GPUI just gave us): Discord
+    // then redraws the content as if that category were clicked again, and the page-selector
+    // override routes that redraw to the native Voxcord page.
+    if (g_sel_vtable) {
+        RowClickFn call = (RowClickFn)g_sel_vtable[5]; // dyn Fn vtable: [drop,size,align,call_once,call_mut,call]
+        if (call) {
+            if (!g_logged_sel_replay) {
+                g_logged_sel_replay = true;
+                const struct mach_header_64 *h =
+                    (const struct mach_header_64 *)_dyld_get_image_header(0);
+                snprintf(buf, sizeof(buf),
+                         "replaying selected settings row action to redraw content (call rva=0x%llx)",
+                         (unsigned long long)((uintptr_t)call - (uintptr_t)h));
+                voxcord_log(buf);
+            }
+            call(g_sel_data, a1, a2, a3, a4);
+        }
+    } else {
+        voxcord_log("no selected settings row captured yet; content redraw not triggered");
+    }
+
     // Webview intentionally still DISABLED during Milestone A (native content WIP).
-    (void)a1;
-    (void)a2;
-    (void)a3;
-    (void)a4;
 }
 
 // Rust dyn Fn vtable: [drop_in_place, size (0 => no dealloc!), align, call_once, call_mut, call]
@@ -434,9 +462,30 @@ static void hook_push_entry(void *vec, PhoenixSidebarEntry *entry) {
             if (row_icon != 0 && g_borrowed_icon == 0xa2) {
                 g_borrowed_icon = row_icon;
             }
+
+            // Remember the click action of the row Discord currently shows as selected, so a
+            // Voxcord click can replay it to make Discord redraw its content area (see
+            // voxcord_row_clicked). Committed at the end of this sidebar build (Log Out row).
+            const void *row_vtable = NULL;
+            memcpy(&row_vtable, &entry->raw[0x58], sizeof(row_vtable));
+            if (entry->raw[0xa2] == 1 && row_vtable != (const void *)g_voxcord_click_vtable) {
+                memcpy(&g_pending_sel_data, &entry->raw[0x50], sizeof(g_pending_sel_data));
+                g_pending_sel_vtable = (const uintptr_t *)row_vtable;
+            }
+            // While a Voxcord page is shown, only our row should look selected.
+            if (g_active_voxcord_tab != 0) {
+                entry->raw[0xa2] = 0;
+            }
+
             g_orig_push_entry(vec, entry);
             return;
         }
+
+        // End of this sidebar build: publish the selected-row action captured above.
+        g_sel_data = g_pending_sel_data;
+        g_sel_vtable = g_pending_sel_vtable;
+        g_pending_sel_data = NULL;
+        g_pending_sel_vtable = NULL;
 
         // Right before "Log Out", inject the native VOXCORD category!
         g_in_hook = true;
