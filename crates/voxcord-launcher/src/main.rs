@@ -822,20 +822,16 @@ fn apply_mana_theme_to_clone(
     fs::write(&dst_bin, &bytes)
         .with_context(|| format!("failed to write patched binary {}", dst_bin.display()))?;
 
-    // 5. Local ad-hoc re-sign for Apple Silicon execution.
+    // 5. Local re-sign for Apple Silicon execution. Uses a stable identity (Apple Development
+    //    certificate) when available so the keychain "Always Allow" for Discord's saved sign-in
+    //    survives rebuilds; falls back to ad-hoc.
     for target in [&dst_bin, &dst_app] {
-        let sign_status = std::process::Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(target)
-            .status()
-            .context("failed to invoke codesign")?;
-        if !sign_status.success() {
-            anyhow::bail!(
-                "ad-hoc codesign failed for {} ({sign_status})",
-                target.display()
-            );
-        }
+        macos_native::codesign(target)?;
     }
+    tracing::info!(
+        ad_hoc = macos_native::codesign_identity() == "-",
+        "signed isolated clone"
+    );
 
     Ok(report)
 }

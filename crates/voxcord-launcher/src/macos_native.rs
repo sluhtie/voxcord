@@ -260,8 +260,58 @@ pub fn inject_lc_load_dylib(binary: &mut [u8]) -> Result<bool> {
     Ok(true)
 }
 
+/// Code-signing identity for the isolated clone and its dylib.
+///
+/// Ad-hoc signatures change with every rebuild, so macOS treats each rebuilt clone as a new app
+/// and asks for the login-keychain password to release Discord's saved sign-in. Signing with a
+/// stable identity that carries a Team ID (an Apple Development certificate) keeps the keychain
+/// "Always Allow" decision valid across rebuilds.
+///
+/// Order: `VOXCORD_SIGN_IDENTITY` (hash or name; `-` forces ad-hoc), else the first valid
+/// "Apple Development" identity's SHA-1 hash from `security find-identity`, else ad-hoc (`-`).
+pub fn codesign_identity() -> String {
+    if let Ok(v) = std::env::var("VOXCORD_SIGN_IDENTITY") {
+        let v = v.trim();
+        if !v.is_empty() {
+            return v.to_string();
+        }
+    }
+    if let Ok(out) = Command::new("/usr/bin/security")
+        .args(["find-identity", "-v", "-p", "codesigning"])
+        .output()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if !line.contains("\"Apple Development:") {
+                continue;
+            }
+            // Format: `  1) <40-hex SHA-1> "Apple Development: …"`
+            if let Some(hash) = line.split_whitespace().nth(1) {
+                if hash.len() == 40 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return hash.to_string();
+                }
+            }
+        }
+    }
+    "-".to_string()
+}
+
+/// Signs `path` with [`codesign_identity`] (no network timestamp; entitlements are not kept).
+pub fn codesign(path: &Path) -> Result<()> {
+    let identity = codesign_identity();
+    let status = Command::new("/usr/bin/codesign")
+        .args(["--force", "--timestamp=none", "--sign", &identity])
+        .arg(path)
+        .status()
+        .with_context(|| format!("failed to invoke codesign for {}", path.display()))?;
+    if !status.success() {
+        bail!("codesign failed for {} ({status})", path.display());
+    }
+    Ok(())
+}
+
 /// Compiles `libvoxcord_settings.dylib` using Apple's built-in `clang` directly into `dst_dylib`
-/// and ad-hoc signs it.
+/// and signs it with [`codesign_identity`].
 pub fn build_and_sign_settings_dylib(dst_dylib: &Path) -> Result<()> {
     let tmp_src = std::env::temp_dir().join(format!("voxcord_settings_{}.m", std::process::id()));
     fs::write(&tmp_src, VOXCORD_SETTINGS_OBJC)
@@ -292,15 +342,7 @@ pub fn build_and_sign_settings_dylib(dst_dylib: &Path) -> Result<()> {
         bail!("clang failed to compile libvoxcord_settings.dylib ({status})");
     }
 
-    let sign = Command::new("/usr/bin/codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(dst_dylib)
-        .status()
-        .context("failed to ad-hoc sign libvoxcord_settings.dylib")?;
-    if !sign.success() {
-        bail!("codesign failed for {}", dst_dylib.display());
-    }
-    Ok(())
+    codesign(dst_dylib).context("failed to sign libvoxcord_settings.dylib")
 }
 
 fn read_u32(buf: &[u8], off: usize) -> u32 {
