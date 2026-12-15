@@ -9,7 +9,7 @@
 use std::fs;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -19,7 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 use voxcord_core::{IpcClient, VoxcordConfig};
-use voxcord_theme::{discover_themes, import_css_theme};
+use voxcord_theme::{discover_themes, import_css_theme, ThemeDocument};
 
 const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 
@@ -74,6 +74,73 @@ struct SharedUi {
     user_themes_dir: PathBuf,
 }
 
+/// Builds a `<style>` block that overrides the embedded panel's `--dc-*` palette with the ACTIVE
+/// Voxcord theme's resolved colors, so the in-Discord settings panel matches the themed Discord it
+/// is mounted inside instead of looking like stock (grey + blurple) Discord. Returns an empty
+/// string when no theme is applied or it can't be compiled (then the panel keeps the stock look).
+///
+/// Each `--dc-*` var maps to a short fallback list of Mana tokens; the first one the theme defines
+/// wins, so partial themes still get as much coverage as they provide.
+fn build_embedded_theme_style(config_path: &Path, themes_dirs: &[PathBuf]) -> String {
+    let Some(active) = VoxcordConfig::load_or_default(config_path)
+        .ok()
+        .and_then(|c| c.active_theme)
+    else {
+        return String::new();
+    };
+    let Some(entry) = discover_themes(themes_dirs).into_iter().find(|t| t.id == active) else {
+        return String::new();
+    };
+    let Ok(compiled) = ThemeDocument::load_from_file(&entry.path).and_then(|d| d.compile()) else {
+        return String::new();
+    };
+    let tokens = &compiled.resolved_tokens;
+
+    let mut decls = String::new();
+    let mut add = |var: &str, names: &[&str]| {
+        if let Some(hex) = names
+            .iter()
+            .find_map(|n| tokens.get(*n).map(|c| c.to_hex()))
+        {
+            decls.push_str(var);
+            decls.push(':');
+            decls.push_str(&hex);
+            decls.push(';');
+        }
+    };
+
+    // Backgrounds: the settings CONTENT area is `background-base-low` (the sidebar is one step
+    // darker, `-lower`); inputs/code one step darker again.
+    add("--dc-bg", &["background-base-low", "chat-background", "background-base-lower"]);
+    add(
+        "--dc-elev",
+        &["background-surface-higher", "background-surface-high", "background-mod-subtle"],
+    );
+    add("--dc-input", &["background-base-lower", "background-base-lowest", "background-base-low"]);
+    add("--dc-divider", &["border-subtle"]);
+    // Text.
+    add("--dc-text", &["text-strong", "text-default"]);
+    add("--dc-text-2", &["text-default", "text-strong"]);
+    add("--dc-muted", &["text-subtle", "text-muted"]);
+    add("--dc-faint", &["text-muted", "text-subtle"]);
+    // Accent (blurple -> theme accent) and the "on" toggle color.
+    add(
+        "--dc-brand",
+        &["text-brand", "background-brand", "control-primary-background-default"],
+    );
+    add(
+        "--dc-brand-hover",
+        &["control-primary-background-hover", "interactive-accent-background-active"],
+    );
+    add("--dc-green", &["background-feedback-positive"]);
+    add("--dc-off", &["text-muted"]);
+
+    if decls.is_empty() {
+        return String::new();
+    }
+    format!("<style id=\"voxcord-embedded-theme\">:root{{{decls}}}</style>")
+}
+
 /// Starts the Companion Settings Dashboard bound strictly to `127.0.0.1:<port>`.
 pub async fn start_ui_server(config: UiConfig) -> Result<RunningUiServer, UiError> {
     let mut raw = [0u8; 32];
@@ -90,8 +157,11 @@ pub async fn start_ui_server(config: UiConfig) -> Result<RunningUiServer, UiErro
     .await?;
     let addr = listener.local_addr()?;
 
+    let theme_style = build_embedded_theme_style(&config.config_path, &config.themes_dirs);
     let shared = Arc::new(SharedUi {
-        html: DASHBOARD_HTML.replace("__VOXCORD_UI_TOKEN__", &token),
+        html: DASHBOARD_HTML
+            .replace("__VOXCORD_UI_TOKEN__", &token)
+            .replace("<!--__VOXCORD_THEME_VARS__-->", &theme_style),
         token: token.clone(),
         ipc_token_path: config.ipc_token_path,
         config_path: config.config_path,

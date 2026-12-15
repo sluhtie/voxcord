@@ -154,7 +154,10 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 // Our panel must fill the card's CONTENT area (right of that sidebar) and stay inside the card,
 // never reaching the window edges (that was the "over the edge" / "doesn't fit on resize" bug).
 #define VOX_CARD_W 1400.0
-#define VOX_CARD_SIDEBAR_W 265.0
+// Discord's settings sidebar is a ~FIXED-width column (~256pt), measured constant across window
+// sizes — it does NOT scale with the card width. Scaling it (the old bug) made the panel start too
+// far left on smaller windows and overlap the sidebar.
+#define VOX_CARD_SIDEBAR_W 256.0
 #define VOX_CARD_H_MARGIN 45.0 // min horizontal margin when the card shrinks
 // Vertical margin scales ~linearly with window height (fit to measured sizes):
 //   vMargin ≈ 0.095*H - 50  (≈66 at 1220, ≈45 at 1000, ≈34 at 880), clamped.
@@ -500,10 +503,10 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
         cardH = winH - 2.0 * vMargin;
     }
 
-    // The panel fills the card's CONTENT area (right of Discord's settings sidebar column).
+    // The panel fills the card's CONTENT area (right of Discord's fixed-width settings sidebar).
     CGFloat cardW = cardRight - cardLeft;
-    CGFloat sidebarW = (cardW < VOX_CARD_W) ? VOX_CARD_SIDEBAR_W * (cardW / VOX_CARD_W)
-                                            : VOX_CARD_SIDEBAR_W;
+    CGFloat sidebarW = VOX_CARD_SIDEBAR_W;          // fixed, not proportional to the card
+    if (sidebarW > cardW * 0.42) sidebarW = cardW * 0.42; // safety only on very narrow cards
     CGFloat leftX = cardLeft + sidebarW;
 
     CGFloat x = leftX;
