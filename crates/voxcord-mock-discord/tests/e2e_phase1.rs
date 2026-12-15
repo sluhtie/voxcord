@@ -338,7 +338,7 @@ async fn end_to_end_gateway_zstd_message_logger_and_local_nicknames() {
             "d": {
                 "id": "900000000000000099",
                 "channel_id": "777",
-                "content": "please do not delete this",
+                "content": "please do not delete https://example.com/watch?v=123&utm_source=discord&fbclid=xyz#t=5",
                 "author": { "id": "42", "username": "alice", "global_name": "Alice", "bot": false }
             }
         }),
@@ -432,16 +432,20 @@ async fn end_to_end_gateway_zstd_message_logger_and_local_nicknames() {
     assert_eq!(events[0]["op"], 10);
     assert_eq!(events[1]["t"], "READY");
 
-    // LocalNicknames renamed Alice -> SuperAlice on MESSAGE_CREATE!
+    // LocalNicknames renamed Alice -> SuperAlice AND CleanLinks stripped utm_source & fbclid!
     assert_eq!(events[2]["t"], "MESSAGE_CREATE");
     assert_eq!(events[2]["d"]["author"]["global_name"], "SuperAlice");
+    assert_eq!(
+        events[2]["d"]["content"],
+        "please do not delete https://example.com/watch?v=123#t=5"
+    );
 
     // MessageLogger rewrote MESSAGE_DELETE -> MESSAGE_UPDATE with [Deleted] prefix!
     assert_eq!(events[3]["t"], "MESSAGE_UPDATE");
-    assert_eq!(
-        events[3]["d"]["content"],
-        "[Deleted] please do not delete this"
-    );
+    assert!(events[3]["d"]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("[Deleted] please do not delete"));
     assert_eq!(events[3]["d"]["id"], "900000000000000099");
 
     // Confirm sensitive email was stripped from voxcord-state

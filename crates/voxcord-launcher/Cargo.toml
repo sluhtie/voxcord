@@ -28,3 +28,4 @@ voxcord-js.workspace = true
 voxcord-net.workspace = true
 voxcord-state.workspace = true
 voxcord-theme.workspace = true
+voxcord-ui.workspace = true

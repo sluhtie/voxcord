@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "dev.voxcord.clean-links",
+  "name": "CleanLinks",
+  "version": "0.1.0",
+  "description": "Strips common tracking query parameters (utm_*, fbclid, gclid, si, igshid) from links in incoming messages.",
+  "authors": [{ "name": "Voxcord Team", "url": "https://github.com/sluhtie/voxcord" }],
+  "license": "GPL-3.0",
+  "minVoxcordVersion": "0.1.0",
+  "entry": "index.js",
+  "capabilities": [
+    "gateway:read",
+    "gateway:modify"
+  ],
+  "allowedExternalHosts": []
+}

@@ -1,0 +1,21 @@
+[package]
+name = "voxcord-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Local-only authenticated Companion Settings Dashboard UI for Voxcord"
+
+[lints]
+workspace = true
+
+[dependencies]
+getrandom.workspace = true
+httparse.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+voxcord-core.workspace = true
+voxcord-theme.workspace = true

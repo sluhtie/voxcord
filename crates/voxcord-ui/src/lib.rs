@@ -1,0 +1,335 @@
+//! Local-only authenticated Companion Settings Dashboard (`voxcord-ui`).
+//!
+//! Security model:
+//! - Strictly bound to `127.0.0.1` (never `0.0.0.0`).
+//! - API mutations & reads require a per-session 256-bit `X-Voxcord-Token` header
+//!   embedded only in the loopback HTML document served at `/`.
+//! - Talks to the running Voxcord instance over `voxcord-core`'s authenticated IPC.
+
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+use thiserror::Error;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+
+use voxcord_core::{IpcClient, VoxcordConfig};
+use voxcord_theme::import_css_theme;
+
+const DASHBOARD_HTML: &str = include_str!("dashboard.html");
+
+#[derive(Debug, Error)]
+pub enum UiError {
+    #[error("io error: {0}")]
+    Io(#[from] io::Error),
+    #[error("random generation error: {0}")]
+    Random(String),
+}
+
+/// Configuration for [`start_ui_server`].
+#[derive(Debug, Clone)]
+pub struct UiConfig {
+    /// Loopback port (`0` selects an ephemeral port). Always binds to `127.0.0.1`.
+    pub port: u16,
+    /// Path to `ipc.token` of the running Voxcord session.
+    pub ipc_token_path: PathBuf,
+    /// Path to persistent `config.toml` updated on plugin toggles.
+    pub config_path: PathBuf,
+}
+
+/// Running handle to the local Companion UI server.
+pub struct RunningUiServer {
+    pub addr: SocketAddr,
+    pub ui_token: String,
+    shutdown_tx: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl RunningUiServer {
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub async fn shutdown(self) {
+        let _ = self.shutdown_tx.send(true);
+        let _ = self.task.await;
+    }
+}
+
+struct SharedUi {
+    token: String,
+    html: String,
+    ipc_token_path: PathBuf,
+    config_path: PathBuf,
+}
+
+/// Starts the Companion Settings Dashboard bound strictly to `127.0.0.1:<port>`.
+pub async fn start_ui_server(config: UiConfig) -> Result<RunningUiServer, UiError> {
+    let mut raw = [0u8; 32];
+    getrandom::getrandom(&mut raw).map_err(|e| UiError::Random(e.to_string()))?;
+    let mut token = String::with_capacity(64);
+    for b in raw {
+        token.push_str(&format!("{b:02x}"));
+    }
+
+    let listener = TcpListener::bind(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        config.port,
+    ))
+    .await?;
+    let addr = listener.local_addr()?;
+
+    let shared = Arc::new(SharedUi {
+        html: DASHBOARD_HTML.replace("__VOXCORD_UI_TOKEN__", &token),
+        token: token.clone(),
+        ipc_token_path: config.ipc_token_path,
+        config_path: config.config_path,
+    });
+
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        tracing::info!(url = %format!("http://{addr}"), "voxcord-ui companion dashboard listening");
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                accepted = listener.accept() => {
+                    if let Ok((stream, _)) = accepted {
+                        let shared = shared.clone();
+                        tokio::spawn(async move {
+                            let _ = handle_http(stream, shared).await;
+                        });
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(RunningUiServer {
+        addr,
+        ui_token: token,
+        shutdown_tx,
+        task,
+    })
+}
+
+async fn handle_http(mut stream: TcpStream, shared: Arc<SharedUi>) -> io::Result<()> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut byte = [0u8; 1];
+    while buf.len() < 65536 {
+        if stream.read(&mut byte).await? == 0 {
+            return Ok(());
+        }
+        buf.push(byte[0]);
+        if buf.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+
+    let mut hdrs = [httparse::EMPTY_HEADER; 32];
+    let mut req = httparse::Request::new(&mut hdrs);
+    if req.parse(&buf).is_err() {
+        return Ok(());
+    }
+    let method = req.method.unwrap_or("GET");
+    let path = req.path.unwrap_or("/");
+
+    let mut content_len = 0usize;
+    let mut provided_token = String::new();
+    for h in req.headers {
+        if h.name.eq_ignore_ascii_case("content-length") {
+            content_len = String::from_utf8_lossy(h.value).trim().parse().unwrap_or(0);
+        } else if h.name.eq_ignore_ascii_case("x-voxcord-token") {
+            provided_token = String::from_utf8_lossy(h.value).trim().to_string();
+        }
+    }
+
+    let mut body = vec![0u8; content_len.min(256 * 1024)];
+    if !body.is_empty() {
+        stream.read_exact(&mut body).await?;
+    }
+
+    if method == "GET" && path == "/" {
+        return write_resp(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            shared.html.as_bytes(),
+        )
+        .await;
+    }
+
+    // All /api/* endpoints require the per-session X-Voxcord-Token header
+    if !constant_time_eq(provided_token.as_bytes(), shared.token.as_bytes()) {
+        return write_json(&mut stream, 401, &json!({ "error": "unauthorized" })).await;
+    }
+
+    match (method, path) {
+        ("GET", "/api/status") => match IpcClient::from_token_file(&shared.ipc_token_path) {
+            Ok(client) => match client.call("voxcord.status", Value::Null).await {
+                Ok(v) => write_json(&mut stream, 200, &v).await,
+                Err(e) => write_json(&mut stream, 503, &json!({ "error": e.to_string() })).await,
+            },
+            Err(e) => write_json(&mut stream, 503, &json!({ "error": e.to_string() })).await,
+        },
+        ("GET", "/api/plugins") => match IpcClient::from_token_file(&shared.ipc_token_path) {
+            Ok(client) => match client.call("plugins.list", Value::Null).await {
+                Ok(v) => write_json(&mut stream, 200, &v).await,
+                Err(e) => write_json(&mut stream, 503, &json!({ "error": e.to_string() })).await,
+            },
+            Err(e) => write_json(&mut stream, 503, &json!({ "error": e.to_string() })).await,
+        },
+        ("POST", "/api/plugins/toggle") => {
+            let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let Some(id) = payload.get("id").and_then(Value::as_str) else {
+                return write_json(&mut stream, 400, &json!({ "error": "missing id" })).await;
+            };
+            let Some(enabled) = payload.get("enabled").and_then(Value::as_bool) else {
+                return write_json(&mut stream, 400, &json!({ "error": "missing enabled" })).await;
+            };
+            if let Ok(mut cfg) = VoxcordConfig::load_or_default(&shared.config_path) {
+                cfg.set_plugin_enabled(id, enabled);
+                let _ = cfg.save_atomic(&shared.config_path);
+            }
+            match IpcClient::from_token_file(&shared.ipc_token_path) {
+                Ok(client) => {
+                    match client
+                        .call(
+                            "plugins.setEnabled",
+                            json!({ "id": id, "enabled": enabled }),
+                        )
+                        .await
+                    {
+                        Ok(v) => write_json(&mut stream, 200, &v).await,
+                        Err(e) => {
+                            write_json(&mut stream, 500, &json!({ "error": e.to_string() })).await
+                        }
+                    }
+                }
+                Err(e) => write_json(&mut stream, 503, &json!({ "error": e.to_string() })).await,
+            }
+        }
+        ("POST", "/api/themes/import-css") => {
+            let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let css = payload.get("css").and_then(Value::as_str).unwrap_or("");
+            let report = import_css_theme(css, "imported-theme");
+            match report.theme.to_toml_string() {
+                Ok(toml) => {
+                    write_json(
+                        &mut stream,
+                        200,
+                        &json!({
+                            "mapped_tokens": report.mapped_tokens,
+                            "unmapped_count": report.unmapped_variables.len(),
+                            "skipped_rules": report.skipped_rules,
+                            "toml": toml
+                        }),
+                    )
+                    .await
+                }
+                Err(e) => write_json(&mut stream, 500, &json!({ "error": e.to_string() })).await,
+            }
+        }
+        _ => write_json(&mut stream, 404, &json!({ "error": "not found" })).await,
+    }
+}
+
+async fn write_json(stream: &mut TcpStream, status: u16, value: &Value) -> io::Result<()> {
+    let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+    write_resp(stream, status, "application/json", &body).await
+}
+
+async fn write_resp(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+) -> io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        503 => "Service Unavailable",
+        _ => "Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.flush().await
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn companion_ui_serves_dashboard_and_enforces_token() {
+        let dir = std::env::temp_dir().join(format!("voxcord-ui-test-{}", std::process::id()));
+        let srv = start_ui_server(UiConfig {
+            port: 0,
+            ipc_token_path: dir.join("ipc.token"),
+            config_path: dir.join("config.toml"),
+        })
+        .await
+        .unwrap();
+
+        // 1. Dashboard HTML served on /
+        let mut s1 = TcpStream::connect(srv.addr).await.unwrap();
+        s1.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out1 = String::new();
+        s1.read_to_string(&mut out1).await.unwrap();
+        assert!(out1.starts_with("HTTP/1.1 200 OK"));
+        assert!(out1.contains("VOXCORD"));
+
+        // 2. Unauthorized API request rejected with 401
+        let mut s2 = TcpStream::connect(srv.addr).await.unwrap();
+        s2.write_all(b"GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out2 = String::new();
+        s2.read_to_string(&mut out2).await.unwrap();
+        assert!(out2.starts_with("HTTP/1.1 401 Unauthorized"));
+
+        // 3. Authenticated CSS importer endpoint succeeds
+        let body =
+            r#"{"css":":root { --background-primary: #1e1e2e; --brand-experiment: #6366f1; }"}"#;
+        let req3 = format!(
+            "POST /api/themes/import-css HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Voxcord-Token: {}\r\nContent-Length: {}\r\n\r\n{}",
+            srv.ui_token,
+            body.len(),
+            body
+        );
+        let mut s3 = TcpStream::connect(srv.addr).await.unwrap();
+        s3.write_all(req3.as_bytes()).await.unwrap();
+        let mut out3 = String::new();
+        s3.read_to_string(&mut out3).await.unwrap();
+        assert!(out3.starts_with("HTTP/1.1 200 OK"));
+        assert!(out3.contains("background-base-low"));
+
+        srv.shutdown().await;
+    }
+}

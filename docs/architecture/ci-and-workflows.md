@@ -1,6 +1,6 @@
 # Planned CI/CD & Automation Workflows (GitHub Actions)
 
-> **Status:** `docs-check.yml` and `ci.yml` (macOS ARM64, Windows x64, Ubuntu x64) are **active** on `main` and pull requests. Remaining workflows under `.github/workflows/` will be enabled incrementally in Phases 1b–4.
+> **Status:** `docs-check.yml`, `ci.yml` (macOS ARM64, Windows x64, Ubuntu x64), and `security-audit.yml` (`cargo-deny` + token-redaction security gate) are **active** on `main` and pull requests. Remaining workflows (`release.yml`, `offset-pipeline.yml`) will be enabled in Phases 2b–4.
 
 ---
 
@@ -10,7 +10,7 @@
 |---|---|---|---|---|
 | `docs-check.yml` | **Active** | Push / PR on `main` | Local Markdown link & asset verification, `.github/` YAML validation, proprietary binary & oversized blob guard | Phase 0 |
 | `ci.yml` | **Active** | Push / PR on `main` | Rust `rustfmt`, `clippy -- -D warnings`, unit & `voxcord-mock-discord` E2E tests, CLI smoke tests on **macOS ARM64**, **Windows x64** & **Ubuntu x64** | Phase 1 |
-| `security-audit.yml` | Planned | Weekly + PR on `Cargo.lock` / `package-lock.json` | `cargo-audit`, `cargo-deny` (GPL-3.0 license compliance), secret scanning, redaction gate | Phase 1 |
+| `security-audit.yml` | **Active** | Weekly + Push / PR on `Cargo.toml` / `Cargo.lock` / `deny.toml` | `cargo-deny` (CVE advisories, GPL-3.0 license compliance, source registry checks) & token-redaction / QuickJS sandbox / IPC auth test gate | Phase 1 |
 | `release.yml` | Planned | Git tag `v*` | Cross-platform release builds (macOS ARM64 `.dmg`/`.tar.gz`, Windows x64 `.zip`/installer, Linux `.tar.gz`), SHA-256 checksums & GitHub Releases | Phase 1 / 2 |
 | `offset-pipeline.yml` | Planned | Scheduled (every 6–12h) + manual | Checks for new Phoenix builds (Stable/PTB/Canary), runs `tools/sigscan`, validates unique hits, signs `offsets.json` via **Ed25519** (protected environment secret), and publishes updates | Phase 4 |
 

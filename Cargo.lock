@@ -1555,6 +1555,7 @@ dependencies = [
  "voxcord-net",
  "voxcord-state",
  "voxcord-theme",
+ "voxcord-ui",
 ]
 
 [[package]]
@@ -1619,6 +1620,21 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "toml",
+]
+
+[[package]]
+name = "voxcord-ui"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "httparse",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "voxcord-core",
+ "voxcord-theme",
 ]
 
 [[package]]

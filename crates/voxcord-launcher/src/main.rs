@@ -21,6 +21,7 @@ use voxcord_js::{discover_plugins, PluginRuntime, RuntimeConfig};
 use voxcord_net::{start_proxy, LocalCa, NoTrackConfig, ProxyConfig, ProxyMetrics};
 use voxcord_state::{StateConfig, StateMirror};
 use voxcord_theme::{import_css_theme, ThemeDocument};
+use voxcord_ui::{start_ui_server, UiConfig};
 
 use crate::discovery::discover_phoenix;
 use crate::paths::VoxcordPaths;
@@ -49,6 +50,12 @@ enum Commands {
     },
     /// Query a live running Voxcord session over authenticated local IPC.
     Status,
+    /// Start the local-only authenticated Companion Settings Dashboard (`127.0.0.1`).
+    Ui {
+        /// Loopback port for the Companion UI dashboard.
+        #[arg(long, default_value_t = 18445)]
+        port: u16,
+    },
     /// Manage Voxcord's persistent `config.toml`.
     Config {
         #[command(subcommand)]
@@ -89,6 +96,9 @@ enum Commands {
         /// Disable NoTrack telemetry blocking (enabled by default).
         #[arg(long)]
         disable_notrack: bool,
+        /// Also start the local Companion Settings Dashboard on `127.0.0.1:18445`.
+        #[arg(long)]
+        ui: bool,
         /// Override path to the Discord Phoenix executable.
         #[arg(long)]
         phoenix_bin: Option<PathBuf>,
@@ -204,6 +214,7 @@ async fn main() -> Result<()> {
             plugins_dir,
         } => cmd_doctor(&paths, &channel, plugins_dir),
         Commands::Status => cmd_status(&paths).await,
+        Commands::Ui { port } => cmd_ui(&paths, port).await,
         Commands::Config { action } => cmd_config(&paths, action),
         Commands::Ca { action } => cmd_ca(&paths, action),
         Commands::Plugins {
@@ -217,16 +228,20 @@ async fn main() -> Result<()> {
             plugins_dir,
             no_launch,
             disable_notrack,
+            ui,
             phoenix_bin,
         } => {
             cmd_run(
                 &paths,
-                channel,
-                port,
-                plugins_dir,
-                no_launch,
-                disable_notrack,
-                phoenix_bin,
+                RunOptions {
+                    channel,
+                    port,
+                    plugins_dir,
+                    no_launch,
+                    disable_notrack,
+                    enable_ui: ui,
+                    phoenix_bin,
+                },
             )
             .await
         }
@@ -327,6 +342,21 @@ async fn cmd_status(paths: &VoxcordPaths) -> Result<()> {
         .context("No active Voxcord session found (missing or unreadable ipc.token)")?;
     let status = client.call("voxcord.status", Value::Null).await?;
     println!("{}", serde_json::to_string_pretty(&status)?);
+    Ok(())
+}
+
+async fn cmd_ui(paths: &VoxcordPaths, port: u16) -> Result<()> {
+    let ui = start_ui_server(UiConfig {
+        port,
+        ipc_token_path: paths.ipc_token.clone(),
+        config_path: paths.config_file.clone(),
+    })
+    .await
+    .context("failed to start Voxcord Companion UI")?;
+    println!("Voxcord Companion Dashboard running at {}", ui.url());
+    println!("Press Ctrl+C to stop.");
+    tokio::signal::ctrl_c().await?;
+    ui.shutdown().await;
     Ok(())
 }
 
@@ -514,15 +544,26 @@ fn cmd_themes(action: ThemeAction) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_run(
-    paths: &VoxcordPaths,
-    channel_override: Option<String>,
-    port_override: Option<u16>,
+struct RunOptions {
+    channel: Option<String>,
+    port: Option<u16>,
     plugins_dir: Option<PathBuf>,
     no_launch: bool,
     disable_notrack: bool,
+    enable_ui: bool,
     phoenix_bin: Option<PathBuf>,
-) -> Result<()> {
+}
+
+async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
+    let RunOptions {
+        channel: channel_override,
+        port: port_override,
+        plugins_dir,
+        no_launch,
+        disable_notrack,
+        enable_ui,
+        phoenix_bin,
+    } = opts;
     fs::create_dir_all(&paths.data_dir)?;
     let cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
     let channel = channel_override.unwrap_or_else(|| cfg.channel.clone());
@@ -628,6 +669,20 @@ async fn cmd_run(
         "Voxcord Layer 1 runtime ready"
     );
 
+    let ui_server = if enable_ui {
+        let ui = start_ui_server(UiConfig {
+            port: 18445,
+            ipc_token_path: paths.ipc_token.clone(),
+            config_path: paths.config_file.clone(),
+        })
+        .await
+        .context("failed to start Companion UI dashboard")?;
+        tracing::info!(url = %ui.url(), "Voxcord Companion Dashboard available");
+        Some(ui)
+    } else {
+        None
+    };
+
     // Boot succeeded cleanly — reset Safe Mode failure counter
     safe_guard.mark_healthy();
 
@@ -666,6 +721,9 @@ async fn cmd_run(
         }
     }
 
+    if let Some(ui) = ui_server {
+        ui.shutdown().await;
+    }
     ipc.shutdown().await;
     proxy.shutdown().await;
     runtime.shutdown();
