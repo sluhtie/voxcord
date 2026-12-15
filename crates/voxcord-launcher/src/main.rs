@@ -808,6 +808,27 @@ fn apply_mana_theme_to_clone(
                     paths.themed_clone_dir.join("settings_rva.txt"),
                     format!("0x{rva:x}"),
                 );
+                // Phase 3b: also resolve the native settings-content placeholder render
+                // (hook point for native Voxcord pages). Best-effort; absence just means
+                // the native content hook stays off and the WKWebView panel is used.
+                match macos_native::find_placeholder_render_rva(&bytes) {
+                    Some(ph_rva) => {
+                        let _ = fs::write(
+                            paths.themed_clone_dir.join("placeholder_rva.txt"),
+                            format!("0x{ph_rva:x}"),
+                        );
+                        tracing::info!(
+                            placeholder_rva = %format!("0x{ph_rva:x}"),
+                            "resolved native settings-content placeholder render hook point"
+                        );
+                    }
+                    None => {
+                        let _ = fs::remove_file(paths.themed_clone_dir.join("placeholder_rva.txt"));
+                        tracing::warn!(
+                            "could not resolve placeholder render RVA; native content hook disabled"
+                        );
+                    }
+                }
                 tracing::info!(
                     rva = %format!("0x{rva:x}"),
                     "installed native Voxcord Settings sidebar dylib into isolated clone"
@@ -1042,6 +1063,14 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                     let trimmed = rva.trim();
                     if !trimmed.is_empty() {
                         cmd.env("VOXCORD_SETTINGS_RVA", trimmed);
+                    }
+                }
+                if let Ok(rva) =
+                    fs::read_to_string(paths.themed_clone_dir.join("placeholder_rva.txt"))
+                {
+                    let trimmed = rva.trim();
+                    if !trimmed.is_empty() {
+                        cmd.env("VOXCORD_PLACEHOLDER_RVA", trimmed);
                     }
                 }
             }

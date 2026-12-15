@@ -194,6 +194,195 @@ fn matches_prologue(binary: &[u8], foff: usize) -> bool {
     (0..4).all(|idx| read_u32(binary, foff + idx * 4) == EXPECTED_PROLOGUE[idx])
 }
 
+const LC_FUNCTION_STARTS: u32 = 0x26;
+
+/// Dynamically resolves the RVA of Phoenix's user-settings **placeholder page render**
+/// (the "This page isn't available here yet." page that Discord already invokes for our
+/// unknown Voxcord panels). Found as the single function that ADRP+ADD references BOTH
+/// anchor strings `us-page-placeholder` and `DESKTOP_USER_SETTINGS_PAGE_NOT_PORTED`.
+/// Function boundaries come from the authoritative `LC_FUNCTION_STARTS` table, so the
+/// result is correct regardless of prologue shape and across minor Phoenix updates.
+///
+/// Returns the RVA relative to the Mach-O image base (same convention as
+/// [`find_render_sections_rva`]). Phase 3b, Milestone A.
+pub fn find_placeholder_render_rva(binary: &[u8]) -> Option<u64> {
+    if binary.len() < 64 || read_u32(binary, 0) != MH_MAGIC_64 {
+        return None;
+    }
+
+    let ncmds = read_u32(binary, 16) as usize;
+    let mut off = 32usize;
+    let mut image_base: u64 = 0;
+    let mut text_sect: Option<(u64, u64, usize)> = None;
+    let mut sections: Vec<(u64, u64, usize)> = Vec::new();
+    let mut func_starts_data: Option<(usize, usize)> = None;
+
+    for _ in 0..ncmds {
+        if off + 8 > binary.len() {
+            break;
+        }
+        let cmd = read_u32(binary, off);
+        let cmdsize = read_u32(binary, off + 4) as usize;
+        if cmdsize == 0 {
+            break;
+        }
+        if cmd == LC_SEGMENT_64 && off + 72 <= binary.len() {
+            let segname = &binary[off + 8..off + 24];
+            let vmaddr = read_u64(binary, off + 24);
+            if segname.starts_with(b"__TEXT\0") {
+                image_base = vmaddr;
+            }
+            let nsects = read_u32(binary, off + 64) as usize;
+            let mut soff = off + 72;
+            for _ in 0..nsects {
+                if soff + 80 > binary.len() {
+                    break;
+                }
+                let sname = &binary[soff..soff + 16];
+                let sseg = &binary[soff + 16..soff + 32];
+                let addr = read_u64(binary, soff + 32);
+                let size = read_u64(binary, soff + 40);
+                let foff = read_u32(binary, soff + 48) as usize;
+                sections.push((addr, size, foff));
+                if sseg.starts_with(b"__TEXT\0") && sname.starts_with(b"__text\0") {
+                    text_sect = Some((addr, size, foff));
+                }
+                soff += 80;
+            }
+        } else if cmd == LC_FUNCTION_STARTS && off + 16 <= binary.len() {
+            let dataoff = read_u32(binary, off + 8) as usize;
+            let datasize = read_u32(binary, off + 12) as usize;
+            func_starts_data = Some((dataoff, datasize));
+        }
+        off += cmdsize;
+    }
+
+    let (text_va, text_size, text_off) = text_sect?;
+    let (fs_off, fs_size) = func_starts_data?;
+    if fs_off + fs_size > binary.len() {
+        return None;
+    }
+
+    // Decode LC_FUNCTION_STARTS (ULEB128 deltas from the image base) into a sorted list.
+    let mut starts: Vec<u64> = Vec::new();
+    let mut addr = image_base;
+    let mut p = fs_off;
+    let end = fs_off + fs_size;
+    while p < end {
+        let mut shift = 0u32;
+        let mut val: u64 = 0;
+        loop {
+            if p >= end {
+                break;
+            }
+            let b = binary[p];
+            p += 1;
+            val |= ((b & 0x7F) as u64) << shift;
+            if b & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+            if shift >= 64 {
+                break;
+            }
+        }
+        if val == 0 && !starts.is_empty() {
+            break;
+        }
+        addr = addr.wrapping_add(val);
+        starts.push(addr);
+    }
+    if starts.is_empty() {
+        return None;
+    }
+
+    let foff_to_va = |foff: usize| -> Option<u64> {
+        sections.iter().find_map(|&(a, sz, sfo)| {
+            if foff >= sfo && (foff - sfo) < sz as usize {
+                Some(a + (foff - sfo) as u64)
+            } else {
+                None
+            }
+        })
+    };
+
+    // Exact VAs of both anchor strings.
+    let find_str_vas = |needle: &[u8]| -> Vec<u64> {
+        let mut out = Vec::new();
+        let mut s = 0usize;
+        while let Some(rel) = binary[s..].windows(needle.len()).position(|w| w == needle) {
+            let foff = s + rel;
+            if let Some(va) = foff_to_va(foff) {
+                out.push(va);
+            }
+            s = foff + 1;
+        }
+        out
+    };
+    let placeholder_vas = find_str_vas(b"us-page-placeholder");
+    let notported_vas = find_str_vas(b"DESKTOP_USER_SETTINGS_PAGE_NOT_PORTED");
+    if placeholder_vas.is_empty() || notported_vas.is_empty() {
+        return None;
+    }
+
+    let func_of = |va: u64| -> Option<u64> {
+        match starts.binary_search(&va) {
+            Ok(_) => Some(va),
+            Err(0) => None,
+            Err(idx) => Some(starts[idx - 1]),
+        }
+    };
+
+    let insn_count = (text_size as usize) / 4;
+    if text_off + insn_count * 4 > binary.len() {
+        return None;
+    }
+
+    // Per-function flags: references placeholder anchor / references not-ported anchor.
+    use std::collections::HashMap;
+    let mut refs: HashMap<u64, (bool, bool)> = HashMap::new();
+    for i in 0..insn_count {
+        let insn = read_u32(binary, text_off + i * 4);
+        if (insn & 0x9F00_0000) != 0x9000_0000 {
+            continue; // not ADRP
+        }
+        let pc = text_va + (i as u64) * 4;
+        let rd = insn & 0x1F;
+        let imm_raw = (((insn >> 5) & 0x7FFFF) << 2) | ((insn >> 29) & 0x3);
+        let imm = if (imm_raw & (1 << 20)) != 0 {
+            (imm_raw as i64) - (1i64 << 21)
+        } else {
+            imm_raw as i64
+        };
+        let page = ((pc & !0xFFF) as i64 + (imm << 12)) as u64;
+        // Look ahead for an ADD xRd, xRd, #imm12 completing the address.
+        for j in 1..6 {
+            if i + j >= insn_count {
+                break;
+            }
+            let a = read_u32(binary, text_off + (i + j) * 4);
+            if (a & 0xFFC0_0000) == 0x9100_0000 && (a & 0x1F) == rd && ((a >> 5) & 0x1F) == rd {
+                let target = page + ((a >> 10) & 0xFFF) as u64;
+                let is_ph = placeholder_vas.contains(&target);
+                let is_np = notported_vas.contains(&target);
+                if is_ph || is_np {
+                    if let Some(f) = func_of(pc) {
+                        let e = refs.entry(f).or_insert((false, false));
+                        e.0 |= is_ph;
+                        e.1 |= is_np;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    // The placeholder render is the function referencing BOTH anchors.
+    refs.iter()
+        .find(|(_, &(ph, np))| ph && np)
+        .map(|(&f, _)| f - image_base)
+}
+
 /// Injects an `LC_LOAD_DYLIB` load command for `@loader_path/libvoxcord_settings.dylib`
 /// into the Mach-O header padding of the cloned binary (idempotent; zero offset shift).
 pub fn inject_lc_load_dylib(binary: &mut [u8]) -> Result<bool> {

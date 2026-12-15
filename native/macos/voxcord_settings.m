@@ -524,6 +524,139 @@ static bool install_arm64_hook(void *target_addr, void *replacement_fn, void **o
     return true;
 }
 
+// ---- Phase 3b: transparent hook on the native settings-content placeholder render ----
+//
+// Discord already invokes this render for our unknown Voxcord panels. Step 1 (Milestone A)
+// installs a transparent pass-through: it proves the hook holds in the live app WITHOUT
+// changing what gets drawn (Discord still renders its normal placeholder; the WKWebView
+// panel still overlays it). The hand-written thunk preserves every argument register, the
+// FP arg registers, AND the indirect-result register x8 (this render returns its element
+// via sret), then tail-jumps to the trampoline which runs the original prologue and resumes.
+
+void *g_orig_placeholder = NULL; // trampoline -> original placeholder render
+static volatile bool g_logged_ph_fire = false;
+
+__attribute__((used)) void voxcord_on_placeholder_fire(void) {
+    if (!g_logged_ph_fire) {
+        g_logged_ph_fire = true;
+        voxcord_log("placeholder settings-content render hook fired (transparent pass-through)");
+    }
+}
+
+// Naked thunk: save x0-x8, q0-q7 and x30; log once; restore; tail-jump to the trampoline.
+__asm__(".section __TEXT,__text\n"
+        ".p2align 2\n"
+        ".globl _voxcord_placeholder_thunk\n"
+        "_voxcord_placeholder_thunk:\n"
+        "    stp q0, q1, [sp, #-0xe0]!\n"
+        "    stp q2, q3, [sp, #0x20]\n"
+        "    stp q4, q5, [sp, #0x40]\n"
+        "    stp q6, q7, [sp, #0x60]\n"
+        "    stp x0, x1, [sp, #0x80]\n"
+        "    stp x2, x3, [sp, #0x90]\n"
+        "    stp x4, x5, [sp, #0xa0]\n"
+        "    stp x6, x7, [sp, #0xb0]\n"
+        "    stp x8, x30, [sp, #0xc0]\n"
+        "    bl  _voxcord_on_placeholder_fire\n"
+        "    ldp x8, x30, [sp, #0xc0]\n"
+        "    ldp x6, x7, [sp, #0xb0]\n"
+        "    ldp x4, x5, [sp, #0xa0]\n"
+        "    ldp x2, x3, [sp, #0x90]\n"
+        "    ldp x0, x1, [sp, #0x80]\n"
+        "    ldp q6, q7, [sp, #0x60]\n"
+        "    ldp q4, q5, [sp, #0x40]\n"
+        "    ldp q2, q3, [sp, #0x20]\n"
+        "    ldp q0, q1, [sp], #0xe0\n"
+        "    adrp x16, _g_orig_placeholder@PAGE\n"
+        "    add  x16, x16, _g_orig_placeholder@PAGEOFF\n"
+        "    ldr  x16, [x16]\n"
+        "    br   x16\n");
+extern void voxcord_placeholder_thunk(void);
+
+// True if an instruction is PC-relative (unsafe to relocate into a trampoline).
+static bool insn_is_pc_relative(uint32_t w) {
+    if ((w & 0x1F000000) == 0x10000000) return true; // ADR / ADRP
+    if ((w & 0x7C000000) == 0x14000000) return true; // B / BL
+    if ((w & 0xFF000010) == 0x54000000) return true; // B.cond
+    if ((w & 0x7E000000) == 0x34000000) return true; // CBZ / CBNZ
+    if ((w & 0x7E000000) == 0x36000000) return true; // TBZ / TBNZ
+    if ((w & 0x3B000000) == 0x18000000) return true; // LDR / LDRSW (literal)
+    return false;
+}
+
+// Generic 16-byte trampoline installer for a function whose first 4 instructions are all
+// position-independent. Fails safe (returns false, writes nothing) on any PC-relative insn.
+static bool install_arm64_hook_generic(void *target_addr, void *replacement_fn,
+                                       void **out_trampoline) {
+    uint32_t *insns = (uint32_t *)target_addr;
+    for (int i = 0; i < 4; i++) {
+        if (insn_is_pc_relative(insns[i])) {
+            char buf[160];
+            snprintf(buf, sizeof(buf),
+                     "generic hook: insn[%d]=%08x is PC-relative at %p — skipping safely",
+                     i, insns[i], target_addr);
+            voxcord_log(buf);
+            return false;
+        }
+    }
+
+    size_t page_size = (size_t)sysconf(_SC_PAGESIZE);
+    void *tramp = mmap(NULL, page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (tramp == MAP_FAILED) {
+        voxcord_log("generic hook: mmap trampoline failed");
+        return false;
+    }
+
+    uint32_t *t = (uint32_t *)tramp;
+    t[0] = insns[0];
+    t[1] = insns[1];
+    t[2] = insns[2];
+    t[3] = insns[3];
+    t[4] = 0x58000050; // ldr x16, #8
+    t[5] = 0xd61f0200; // br  x16
+    uint64_t resume_addr = (uint64_t)((uintptr_t)target_addr + 16);
+    memcpy(&t[6], &resume_addr, sizeof(resume_addr));
+
+    if (mprotect(tramp, page_size, PROT_READ | PROT_EXEC) != 0) {
+        voxcord_log("generic hook: mprotect RX trampoline failed");
+        munmap(tramp, page_size);
+        return false;
+    }
+    sys_icache_invalidate(tramp, 32);
+
+    // Publish the trampoline BEFORE patching the entry so the thunk never reads NULL.
+    *out_trampoline = tramp;
+
+    uintptr_t page_start = (uintptr_t)target_addr & ~(page_size - 1);
+    size_t protect_len =
+        ((uintptr_t)target_addr + 16 > page_start + page_size) ? (page_size * 2) : page_size;
+
+    kern_return_t kr = mach_vm_protect(mach_task_self(), (mach_vm_address_t)page_start,
+                                       (mach_vm_size_t)protect_len, FALSE,
+                                       VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+    if (kr != KERN_SUCCESS) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "generic hook: mach_vm_protect RW|COPY failed: %d", (int)kr);
+        voxcord_log(buf);
+        *out_trampoline = NULL;
+        munmap(tramp, page_size);
+        return false;
+    }
+
+    uint32_t patch[4];
+    patch[0] = 0x58000050; // ldr x16, #8
+    patch[1] = 0xd61f0200; // br  x16
+    uint64_t dst_addr = (uint64_t)(uintptr_t)replacement_fn;
+    memcpy(&patch[2], &dst_addr, sizeof(dst_addr));
+    memcpy(target_addr, patch, sizeof(patch));
+
+    kr = mach_vm_protect(mach_task_self(), (mach_vm_address_t)page_start,
+                         (mach_vm_size_t)protect_len, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+    if (kr != KERN_SUCCESS) voxcord_log("generic hook: mach_vm_protect RX restore failed");
+    sys_icache_invalidate(target_addr, 16);
+    return true;
+}
+
 // ---- Constructor ----
 
 __attribute__((constructor))
@@ -575,5 +708,27 @@ static void voxcord_native_init(void) {
                  "installed live Settings sidebar push hook at %p (rva=0x%llx, ui=%s)",
                  target, (unsigned long long)rva, g_ui_base_url);
         voxcord_log(buf);
+    }
+
+    // Phase 3b, Milestone A — Step 1: transparent hook on the settings-content placeholder
+    // render. Discord already calls this for our unknown Voxcord panels. For now it only
+    // logs that it fired and passes straight through (no rendering change, no crash risk);
+    // the WKWebView panel still provides the UI. This proves the hook point before we swap
+    // in native content.
+    const char *ph_env = getenv("VOXCORD_PLACEHOLDER_RVA");
+    if (ph_env && ph_env[0] != '\0') {
+        uint64_t ph_rva = strtoull(ph_env, NULL, 0);
+        if (ph_rva != 0) {
+            void *ph_target = (void *)((uintptr_t)hdr + (uintptr_t)ph_rva);
+            if (install_arm64_hook_generic(ph_target, (void *)voxcord_placeholder_thunk,
+                                           &g_orig_placeholder)) {
+                char buf[160];
+                snprintf(buf, sizeof(buf),
+                         "installed native settings-content placeholder render hook at %p "
+                         "(rva=0x%llx)",
+                         ph_target, (unsigned long long)ph_rva);
+                voxcord_log(buf);
+            }
+        }
     }
 }

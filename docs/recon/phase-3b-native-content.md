@@ -78,15 +78,22 @@ our panels means calling those same builders with our strings/state.
 
 ## Implementation roadmap
 
-1. **Resolve** the placeholder render RVA dynamically at launch (ADRP+ADD to both anchor
-   strings, verify prologue) — mirror `find_render_sections_rva`.
-2. **Hook** it (same 16-byte trampoline installer we use for the sidebar). When
-   `g_active_voxcord_tab == 0`, call the original. When set, render Voxcord content.
-3. **Milestone A (smallest native proof):** keep Discord's exact placeholder layout but
-   swap the title/body SharedStrings to Voxcord text → first *native-drawn* Voxcord page,
-   no webview. Low risk, proves the pipeline.
-4. **Milestone B:** reconstruct a real page from `kit.rs` builders — a section header +
-   one toggle row — rendered with the live `cx`.
+1. ✅ **Resolve** the placeholder render RVA dynamically at launch — `find_placeholder_render_rva`
+   in `macos_native.rs`: exact ADRP+ADD to BOTH anchor strings, function boundaries from
+   `LC_FUNCTION_STARTS`. Yields rva `0x441daf8` on 2.0.101321. Written to the clone as
+   `placeholder_rva.txt`, passed to the dylib via `VOXCORD_PLACEHOLDER_RVA`.
+2. ✅ **Step 1 — transparent hook (done, awaiting live test):** `install_arm64_hook_generic`
+   + a hand-written naked thunk (`voxcord_placeholder_thunk`) that preserves `x0`–`x8`,
+   `q0`–`q7` and `x30` (the render returns its element via sret), logs once on first fire,
+   and tail-jumps to the trampoline so Discord renders exactly as normal. No rendering
+   change, no crash risk; the `WKWebView` panel still provides the UI. Proves the hook point
+   holds in the live app. Verify: open Settings → a Voxcord category →
+   `/tmp/voxcord-native.log` shows "placeholder settings-content render hook fired".
+3. **Step 2 / Milestone A (next):** when `g_active_voxcord_tab != 0`, stop passing through —
+   build native content. Smallest proof first: swap the body to Voxcord text via the live
+   render context, no webview.
+4. **Milestone B:** reconstruct a real page from `kit.rs` builders — section header + one
+   toggle row — rendered with the live `cx`.
 5. **Milestone C:** data-drive the rows from our plugin/theme list; wire toggle callbacks
    to `voxcord-core` IPC; trigger re-render on change.
 6. **Retire** the `WKWebView` panel once B/C are stable (keep it as a fallback behind a
