@@ -1,9 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/voxcord-core",
     "crates/voxcord-state",
     "crates/voxcord-net",
     "crates/voxcord-js",
+    "crates/voxcord-theme",
     "crates/voxcord-launcher",
     "crates/voxcord-mock-discord",
 ]
@@ -27,6 +29,7 @@ clap = { version = "4", features = ["derive"] }
 directories = "5"
 flate2 = "1"
 futures-util = "0.3"
+getrandom = "0.2"
 http = "1"
 httparse = "1"
 lru = "0.12"
@@ -48,6 +51,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 webpki-roots = "0.26"
 zstd = "0.13"
 
+voxcord-core = { path = "crates/voxcord-core" }
 voxcord-state = { path = "crates/voxcord-state" }
 voxcord-net = { path = "crates/voxcord-net" }
 voxcord-js = { path = "crates/voxcord-js" }
+voxcord-theme = { path = "crates/voxcord-theme" }

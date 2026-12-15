@@ -4,15 +4,18 @@ use std::path::PathBuf;
 
 use directories::ProjectDirs;
 
-/// Resolved standard directories for a Voxcord installation.
+/// Resolved standard directories and state files for a Voxcord installation.
 #[derive(Debug, Clone)]
 pub struct VoxcordPaths {
-    pub config_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub config_file: PathBuf,
     pub ca_cert: PathBuf,
     pub ca_key: PathBuf,
     pub plugins_dir: PathBuf,
+    pub themes_dir: PathBuf,
     pub state_db: PathBuf,
+    pub boot_lock: PathBuf,
+    pub ipc_token: PathBuf,
 }
 
 impl VoxcordPaths {
@@ -32,11 +35,14 @@ impl VoxcordPaths {
 
         let certs_dir = data_dir.join("certs");
         Self {
+            config_file: config_dir.join("config.toml"),
             ca_cert: certs_dir.join("ca.pem"),
             ca_key: certs_dir.join("ca.key"),
             plugins_dir: data_dir.join("plugins"),
+            themes_dir: data_dir.join("themes"),
             state_db: data_dir.join("state.sqlite"),
-            config_dir,
+            boot_lock: data_dir.join("boot.lock"),
+            ipc_token: data_dir.join("ipc.token"),
             data_dir,
         }
     }

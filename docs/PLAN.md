@@ -1,6 +1,6 @@
 # Voxcord — Architecture & Development Plan
 
-> **Status:** Phase 1a Implemented (Core Rust Workspace, Proxy, QuickJS Runtime, Built-in Plugins & Cross-Platform CI Active)  
+> **Status:** Phase 1a + 1b Core + 2a Implemented (7-Crate Rust Workspace, Authenticated IPC, Safe Mode, QuickJS Plugins, TOML Theme Engine & CSS Importer — Cross-Platform CI Green on macOS, Windows & Linux)  
 > **Date:** December 15, 2026  
 > **Reference Build:** Discord Phoenix `2.0.101321` (macOS ARM64)  
 > **Initial Target Platforms:** macOS (ARM64) & Windows (x64) in parallel (Linux architecturally planned)  

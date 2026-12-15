@@ -4,18 +4,23 @@ mod discovery;
 mod paths;
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use serde_json::{json, Value};
 use tokio::process::Command;
 use tracing_subscriber::EnvFilter;
 
+use voxcord_core::{start_ipc_server, IpcClient, IpcHandler, SafeModeGuard, VoxcordConfig};
 use voxcord_js::{discover_plugins, PluginRuntime, RuntimeConfig};
-use voxcord_net::{start_proxy, LocalCa, NoTrackConfig, ProxyConfig};
+use voxcord_net::{start_proxy, LocalCa, NoTrackConfig, ProxyConfig, ProxyMetrics};
 use voxcord_state::{StateConfig, StateMirror};
+use voxcord_theme::{import_css_theme, ThemeDocument};
 
 use crate::discovery::discover_phoenix;
 use crate::paths::VoxcordPaths;
@@ -33,7 +38,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Inspect local Discord Phoenix install, CA status, and discovered plugins.
+    /// Inspect local Discord Phoenix install, CA status, config, and discovered plugins.
     Doctor {
         /// Discord release channel: stable, ptb, or canary.
         #[arg(long, default_value = "stable")]
@@ -42,29 +47,43 @@ enum Commands {
         #[arg(long)]
         plugins_dir: Option<PathBuf>,
     },
+    /// Query a live running Voxcord session over authenticated local IPC.
+    Status,
+    /// Manage Voxcord's persistent `config.toml`.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
     /// Manage Voxcord's per-machine local TLS CA for Layer 1 proxy mode.
     Ca {
         #[command(subcommand)]
         action: CaAction,
     },
-    /// List discovered plugins and their requested capabilities.
+    /// List, enable, or disable plugins.
     Plugins {
-        /// Optional custom plugins directory.
+        #[command(subcommand)]
+        action: Option<PluginAction>,
+        /// Optional custom plugins directory (used when listing).
         #[arg(long)]
         plugins_dir: Option<PathBuf>,
     },
-    /// Start the Voxcord Layer 1 proxy + QuickJS plugin runtime and launch Discord Phoenix.
+    /// Validate Voxcord TOML themes or import Vencord/BetterDiscord `.theme.css` files.
+    Themes {
+        #[command(subcommand)]
+        action: ThemeAction,
+    },
+    /// Start the Voxcord Layer 1 proxy + QuickJS plugin runtime + IPC and launch Discord Phoenix.
     Run {
-        /// Discord release channel: stable, ptb, or canary.
-        #[arg(long, default_value = "stable")]
-        channel: String,
-        /// Loopback port for the local TLS proxy (always bound to 127.0.0.1).
-        #[arg(long, default_value_t = 18443)]
-        port: u16,
+        /// Discord release channel: stable, ptb, or canary (defaults to config.toml).
+        #[arg(long)]
+        channel: Option<String>,
+        /// Loopback port for the local TLS proxy (defaults to config.toml).
+        #[arg(long)]
+        port: Option<u16>,
         /// Optional custom plugins directory (defaults to local repo ./plugins if present, else data dir).
         #[arg(long)]
         plugins_dir: Option<PathBuf>,
-        /// Run only the proxy + plugin runtime without spawning Discord Phoenix.
+        /// Run only the proxy + plugin runtime + IPC without spawning Discord Phoenix.
         #[arg(long)]
         no_launch: bool,
         /// Disable NoTrack telemetry blocking (enabled by default).
@@ -77,6 +96,14 @@ enum Commands {
 }
 
 #[derive(Subcommand)]
+enum ConfigAction {
+    /// Write default `config.toml` if it does not exist yet.
+    Init,
+    /// Print the active `config.toml` configuration.
+    Show,
+}
+
+#[derive(Subcommand)]
 enum CaAction {
     /// Generate a unique per-machine local ECDSA P-256 CA (if missing) and print trust instructions.
     Init,
@@ -84,10 +111,88 @@ enum CaAction {
     Path,
 }
 
+#[derive(Subcommand)]
+enum PluginAction {
+    /// List discovered plugins, status, and requested capabilities.
+    List {
+        #[arg(long)]
+        plugins_dir: Option<PathBuf>,
+    },
+    /// Enable a plugin by ID in `config.toml` (and live over IPC if running).
+    Enable { id: String },
+    /// Disable a plugin by ID in `config.toml` (and live over IPC if running).
+    Disable { id: String },
+}
+
+#[derive(Subcommand)]
+enum ThemeAction {
+    /// Validate a Voxcord `.toml` theme file and report resolved Mana token count.
+    Validate { file: PathBuf },
+    /// Import a Vencord / BetterDiscord `.theme.css` file into a Voxcord `.toml` theme.
+    Import {
+        css_file: PathBuf,
+        /// Optional output path (prints TOML to stdout if omitted).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+}
+
+struct LauncherIpcHandler {
+    proxy_addr: String,
+    safe_mode: bool,
+    notrack_enabled: bool,
+    metrics: Arc<ProxyMetrics>,
+    state: StateMirror,
+    runtime: PluginRuntime,
+}
+
+impl IpcHandler for LauncherIpcHandler {
+    fn handle(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+        match method {
+            "voxcord.status" => Ok(json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "proxy": self.proxy_addr,
+                "safe_mode": self.safe_mode,
+                "notrack_enabled": self.notrack_enabled,
+                "plugins_loaded": self.runtime.list_plugins().len(),
+                "state": self.state.stats(),
+                "metrics": {
+                    "connections_total": self.metrics.connections_total.load(Ordering::Relaxed),
+                    "notrack_blocked": self.metrics.notrack_blocked.load(Ordering::Relaxed),
+                    "http_intercepted": self.metrics.http_intercepted.load(Ordering::Relaxed),
+                    "gateway_events_seen": self.metrics.gateway_events_seen.load(Ordering::Relaxed),
+                    "gateway_events_modified": self.metrics.gateway_events_modified.load(Ordering::Relaxed),
+                    "gateway_events_dropped": self.metrics.gateway_events_dropped.load(Ordering::Relaxed),
+                }
+            })),
+            "plugins.list" => Ok(json!(self.runtime.list_plugins())),
+            "plugins.setEnabled" => {
+                let id = params
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| (-32602, "missing string param 'id'".into()))?;
+                let enabled = params
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| (-32602, "missing bool param 'enabled'".into()))?;
+                let updated = self.runtime.set_plugin_enabled(id, enabled);
+                if updated {
+                    Ok(json!({ "id": id, "enabled": enabled }))
+                } else {
+                    Err((-32004, format!("plugin '{id}' is not loaded")))
+                }
+            }
+            "state.stats" => Ok(json!(self.state.stats())),
+            _ => Err((-32601, format!("unknown IPC method '{method}'"))),
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,voxcord_net=info,voxcord_js=info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new("info,voxcord_net=info,voxcord_js=info,voxcord_core=info")
+    });
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let cli = Cli::parse();
@@ -98,8 +203,14 @@ async fn main() -> Result<()> {
             channel,
             plugins_dir,
         } => cmd_doctor(&paths, &channel, plugins_dir),
+        Commands::Status => cmd_status(&paths).await,
+        Commands::Config { action } => cmd_config(&paths, action),
         Commands::Ca { action } => cmd_ca(&paths, action),
-        Commands::Plugins { plugins_dir } => cmd_plugins(&paths, plugins_dir),
+        Commands::Plugins {
+            action,
+            plugins_dir,
+        } => cmd_plugins(&paths, action, plugins_dir).await,
+        Commands::Themes { action } => cmd_themes(action),
         Commands::Run {
             channel,
             port,
@@ -110,7 +221,7 @@ async fn main() -> Result<()> {
         } => {
             cmd_run(
                 &paths,
-                &channel,
+                channel,
                 port,
                 plugins_dir,
                 no_launch,
@@ -134,10 +245,20 @@ fn resolve_plugins_dir(paths: &VoxcordPaths, explicit: Option<PathBuf>) -> PathB
 }
 
 fn cmd_doctor(paths: &VoxcordPaths, channel: &str, plugins_dir: Option<PathBuf>) -> Result<()> {
+    let cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
     println!("Voxcord Doctor v{}", env!("CARGO_PKG_VERSION"));
     println!("--------------------------------------------------");
-    println!("Config dir : {}", paths.config_dir.display());
+    println!(
+        "Config file: {} ({})",
+        paths.config_file.display(),
+        if paths.config_file.exists() {
+            "present"
+        } else {
+            "using defaults — run `voxcord config init`"
+        }
+    );
     println!("Data dir   : {}", paths.data_dir.display());
+    println!("Themes dir : {}", paths.themes_dir.display());
     println!(
         "Local CA   : {} ({})",
         paths.ca_cert.display(),
@@ -145,6 +266,14 @@ fn cmd_doctor(paths: &VoxcordPaths, channel: &str, plugins_dir: Option<PathBuf>)
             "present"
         } else {
             "not initialized — run `voxcord ca init`"
+        }
+    );
+    println!(
+        "IPC token  : {}",
+        if paths.ipc_token.exists() {
+            "active session detected"
+        } else {
+            "not running"
         }
     );
 
@@ -172,8 +301,13 @@ fn cmd_doctor(paths: &VoxcordPaths, channel: &str, plugins_dir: Option<PathBuf>)
     for res in discovered {
         match res {
             Ok(pkg) => {
+                let state_tag = if cfg.is_plugin_enabled(&pkg.manifest.id) {
+                    "ENABLED"
+                } else {
+                    "DISABLED"
+                };
                 println!(
-                    "  [OK]  {} v{} ({}) — caps: {:?}",
+                    "  [{state_tag:8}] {} v{} ({}) — caps: {:?}",
                     pkg.manifest.name,
                     pkg.manifest.version,
                     pkg.manifest.id,
@@ -181,8 +315,31 @@ fn cmd_doctor(paths: &VoxcordPaths, channel: &str, plugins_dir: Option<PathBuf>)
                 );
             }
             Err((path, err)) => {
-                println!("  [ERR] {} — {err}", path.display());
+                println!("  [ERROR   ] {} — {err}", path.display());
             }
+        }
+    }
+    Ok(())
+}
+
+async fn cmd_status(paths: &VoxcordPaths) -> Result<()> {
+    let client = IpcClient::from_token_file(&paths.ipc_token)
+        .context("No active Voxcord session found (missing or unreadable ipc.token)")?;
+    let status = client.call("voxcord.status", Value::Null).await?;
+    println!("{}", serde_json::to_string_pretty(&status)?);
+    Ok(())
+}
+
+fn cmd_config(paths: &VoxcordPaths, action: ConfigAction) -> Result<()> {
+    match action {
+        ConfigAction::Init => {
+            let cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
+            cfg.save_atomic(&paths.config_file)?;
+            println!("Saved config to {}", paths.config_file.display());
+        }
+        ConfigAction::Show => {
+            let cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
+            println!("{}", toml::to_string_pretty(&cfg)?);
         }
     }
     Ok(())
@@ -237,27 +394,120 @@ fn cmd_ca(paths: &VoxcordPaths, action: CaAction) -> Result<()> {
     }
 }
 
-fn cmd_plugins(paths: &VoxcordPaths, plugins_dir: Option<PathBuf>) -> Result<()> {
-    let pdir = resolve_plugins_dir(paths, plugins_dir);
-    let discovered = discover_plugins(&pdir);
-    if discovered.is_empty() {
-        println!("No plugins found in {}", pdir.display());
-        return Ok(());
-    }
-    for res in discovered {
-        match res {
-            Ok(pkg) => {
-                println!(
-                    "{} ({}) v{}\n  {}\n  Capabilities: {:?}\n",
-                    pkg.manifest.name,
-                    pkg.manifest.id,
-                    pkg.manifest.version,
-                    pkg.manifest.description,
-                    pkg.manifest.capabilities
-                );
+async fn cmd_plugins(
+    paths: &VoxcordPaths,
+    action: Option<PluginAction>,
+    fallback_dir: Option<PathBuf>,
+) -> Result<()> {
+    let mut cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
+    match action.unwrap_or(PluginAction::List {
+        plugins_dir: fallback_dir,
+    }) {
+        PluginAction::List { plugins_dir } => {
+            let pdir = resolve_plugins_dir(paths, plugins_dir);
+            let discovered = discover_plugins(&pdir);
+            if discovered.is_empty() {
+                println!("No plugins found in {}", pdir.display());
+                return Ok(());
             }
-            Err((path, err)) => {
-                eprintln!("Invalid plugin at {}: {err}", path.display());
+            for res in discovered {
+                match res {
+                    Ok(pkg) => {
+                        let status = if cfg.is_plugin_enabled(&pkg.manifest.id) {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        };
+                        println!(
+                            "{} ({}) v{} [{}]\n  {}\n  Capabilities: {:?}\n",
+                            pkg.manifest.name,
+                            pkg.manifest.id,
+                            pkg.manifest.version,
+                            status,
+                            pkg.manifest.description,
+                            pkg.manifest.capabilities
+                        );
+                    }
+                    Err((path, err)) => {
+                        eprintln!("Invalid plugin at {}: {err}", path.display());
+                    }
+                }
+            }
+        }
+        PluginAction::Enable { id } => {
+            cfg.set_plugin_enabled(&id, true);
+            cfg.save_atomic(&paths.config_file)?;
+            println!("Enabled '{id}' in {}", paths.config_file.display());
+            if let Ok(client) = IpcClient::from_token_file(&paths.ipc_token) {
+                if client
+                    .call("plugins.setEnabled", json!({ "id": id, "enabled": true }))
+                    .await
+                    .is_ok()
+                {
+                    println!("Applied live to running Voxcord session.");
+                }
+            }
+        }
+        PluginAction::Disable { id } => {
+            cfg.set_plugin_enabled(&id, false);
+            cfg.save_atomic(&paths.config_file)?;
+            println!("Disabled '{id}' in {}", paths.config_file.display());
+            if let Ok(client) = IpcClient::from_token_file(&paths.ipc_token) {
+                if client
+                    .call("plugins.setEnabled", json!({ "id": id, "enabled": false }))
+                    .await
+                    .is_ok()
+                {
+                    println!("Applied live to running Voxcord session.");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_themes(action: ThemeAction) -> Result<()> {
+    match action {
+        ThemeAction::Validate { file } => {
+            let doc = ThemeDocument::load_from_file(&file)
+                .with_context(|| format!("failed to parse theme {}", file.display()))?;
+            let compiled = doc
+                .compile()
+                .with_context(|| format!("failed to compile theme {}", file.display()))?;
+            println!(
+                "[OK] {} ({}) v{} — base='{}', {} compiled Mana tokens",
+                compiled.meta.name,
+                compiled.meta.id,
+                compiled.meta.version,
+                compiled.meta.base,
+                compiled.resolved_tokens.len()
+            );
+        }
+        ThemeAction::Import { css_file, output } => {
+            let css = fs::read_to_string(&css_file)
+                .with_context(|| format!("failed to read {}", css_file.display()))?;
+            let fallback_id = css_file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("imported-theme");
+            let report = import_css_theme(&css, fallback_id);
+            let toml_out = report.theme.to_toml_string()?;
+
+            if let Some(out_path) = output {
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&out_path, &toml_out)?;
+                println!(
+                    "Imported '{}' -> {} ({} Mana tokens mapped, {} unmapped CSS vars, {} unsupported selector rules skipped)",
+                    report.theme.meta.name,
+                    out_path.display(),
+                    report.mapped_tokens,
+                    report.unmapped_variables.len(),
+                    report.skipped_rules
+                );
+            } else {
+                println!("{toml_out}");
             }
         }
     }
@@ -266,14 +516,27 @@ fn cmd_plugins(paths: &VoxcordPaths, plugins_dir: Option<PathBuf>) -> Result<()>
 
 async fn cmd_run(
     paths: &VoxcordPaths,
-    channel: &str,
-    port: u16,
+    channel_override: Option<String>,
+    port_override: Option<u16>,
     plugins_dir: Option<PathBuf>,
     no_launch: bool,
     disable_notrack: bool,
     phoenix_bin: Option<PathBuf>,
 ) -> Result<()> {
-    std::fs::create_dir_all(&paths.data_dir)?;
+    fs::create_dir_all(&paths.data_dir)?;
+    let cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
+    let channel = channel_override.unwrap_or_else(|| cfg.channel.clone());
+    let port = port_override.unwrap_or(cfg.proxy_port);
+
+    let safe_guard = SafeModeGuard::begin_boot(&paths.boot_lock);
+    let safe_mode = safe_guard.is_safe_mode();
+    if safe_mode {
+        tracing::warn!(
+            prior_failures = safe_guard.prior_failures(),
+            "SAFE MODE ACTIVE: user plugins disabled; NoTrack remains active"
+        );
+    }
+
     let ca = LocalCa::load_or_create(&paths.ca_cert, &paths.ca_key)
         .context("failed to load or generate local Voxcord CA")?;
 
@@ -282,27 +545,52 @@ async fn cmd_run(
     let runtime = PluginRuntime::spawn(state.clone(), RuntimeConfig::default())
         .context("failed to start QuickJS plugin worker")?;
 
-    let pdir = resolve_plugins_dir(paths, plugins_dir);
-    for res in discover_plugins(&pdir) {
-        match res {
-            Ok(pkg) => {
-                let name = pkg.manifest.name.clone();
-                match runtime.load_plugin(pkg, HashMap::new()) {
-                    Ok(()) => tracing::info!(plugin = %name, "loaded plugin"),
-                    Err(err) => {
-                        tracing::warn!(plugin = %name, error = %err, "failed to load plugin")
+    if !safe_mode {
+        let pdir = resolve_plugins_dir(paths, plugins_dir);
+        for res in discover_plugins(&pdir) {
+            match res {
+                Ok(pkg) => {
+                    let id = pkg.manifest.id.clone();
+                    let name = pkg.manifest.name.clone();
+                    let enabled = cfg.is_plugin_enabled(&id);
+                    let overrides: HashMap<String, Value> = cfg
+                        .plugins
+                        .get(&id)
+                        .map(|entry| {
+                            entry
+                                .settings
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    match runtime.load_plugin(pkg, overrides) {
+                        Ok(()) => {
+                            if !enabled {
+                                runtime.set_plugin_enabled(&id, false);
+                            }
+                            tracing::info!(plugin = %name, enabled, "loaded plugin");
+                        }
+                        Err(err) => {
+                            tracing::warn!(plugin = %name, error = %err, "failed to load plugin")
+                        }
                     }
                 }
-            }
-            Err((path, err)) => {
-                tracing::warn!(path = %path.display(), error = %err, "skipping invalid plugin");
+                Err((path, err)) => {
+                    tracing::warn!(path = %path.display(), error = %err, "skipping invalid plugin");
+                }
             }
         }
     }
 
+    let notrack_enabled = !disable_notrack && cfg.notrack.enabled;
     let notrack = NoTrackConfig {
-        enabled: !disable_notrack,
-        ..NoTrackConfig::default()
+        enabled: notrack_enabled,
+        block_science: cfg.notrack.block_science,
+        block_metrics: cfg.notrack.block_metrics,
+        block_sentry: cfg.notrack.block_sentry,
+        block_cloudflare_k2: cfg.notrack.block_cloudflare_k2,
+        block_debug_logs: cfg.notrack.block_debug_logs,
     };
 
     let proxy = start_proxy(
@@ -312,19 +600,36 @@ async fn cmd_run(
             upstream_override: None,
         },
         ca,
-        state,
+        state.clone(),
         Arc::new(runtime.clone()),
     )
     .await
     .context("failed to start voxcord-net proxy")?;
 
     let proxy_url = format!("http://{}", proxy.addr);
+    let ipc_handler = Arc::new(LauncherIpcHandler {
+        proxy_addr: proxy_url.clone(),
+        safe_mode,
+        notrack_enabled,
+        metrics: proxy.metrics.clone(),
+        state,
+        runtime: runtime.clone(),
+    });
+    let ipc = start_ipc_server(cfg.ipc_port, &paths.ipc_token, ipc_handler)
+        .await
+        .context("failed to start authenticated local IPC server")?;
+
     tracing::info!(
         proxy = %proxy_url,
-        notrack = !disable_notrack,
+        ipc = %ipc.addr,
+        safe_mode,
+        notrack = notrack_enabled,
         plugins = runtime.list_plugins().len(),
         "Voxcord Layer 1 runtime ready"
     );
+
+    // Boot succeeded cleanly — reset Safe Mode failure counter
+    safe_guard.mark_healthy();
 
     if no_launch {
         tracing::info!("running in --no-launch mode; press Ctrl+C to stop");
@@ -333,14 +638,18 @@ async fn cmd_run(
         let exe = match phoenix_bin {
             Some(p) => p,
             None => {
-                discover_phoenix(channel)
+                discover_phoenix(&channel)
                     .with_context(|| {
                         format!("could not find Discord Phoenix for channel '{channel}'")
                     })?
                     .executable
             }
         };
-        tracing::info!(exe = %exe.display(), proxy = %proxy_url, "launching unmodified Discord Phoenix");
+        tracing::info!(
+            exe = %exe.display(),
+            proxy = %proxy_url,
+            "launching unmodified Discord Phoenix"
+        );
         let mut child = Command::new(&exe)
             .arg(format!("--proxy-server={proxy_url}"))
             .stdin(Stdio::null())
@@ -352,11 +661,12 @@ async fn cmd_run(
                 tracing::info!(?status, "Discord Phoenix exited");
             }
             _ = tokio::signal::ctrl_c() => {
-                tracing::info!("Ctrl+C received; shutting down Voxcord proxy");
+                tracing::info!("Ctrl+C received; shutting down Voxcord");
             }
         }
     }
 
+    ipc.shutdown().await;
     proxy.shutdown().await;
     runtime.shutdown();
     Ok(())

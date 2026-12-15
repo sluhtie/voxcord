@@ -1,0 +1,43 @@
+schema_version = 1
+
+[meta]
+id = "catppuccin-mocha"
+name = "Catppuccin Mocha"
+author = "Community"
+version = "1.0.0"
+description = "Soothing pastel dark theme for Discord Phoenix"
+base = "darker"
+homepage = "https://github.com/catppuccin/catppuccin"
+
+[palette]
+crust = "#11111b"
+mantle = "#181825"
+base = "#1e1e2e"
+surface0 = "#313244"
+surface1 = "#45475a"
+text = "#cdd6f4"
+subtext0 = "#a6adc8"
+overlay0 = "#6c7086"
+mauve = "#cba6f7"
+red = "#f38ba8"
+green = "#a6e3a1"
+yellow = "#f9e2af"
+
+[tokens]
+background-base-lowest = "$crust"
+background-base-lower = "$mantle"
+background-base-low = "$base"
+background-mod-subtle = "$surface0"
+background-mod-normal = "$surface1"
+background-brand = "$mauve"
+background-feedback-positive = "$green"
+background-feedback-warning = "$yellow"
+background-feedback-critical = "$red"
+text-default = "$text"
+text-muted = "$overlay0"
+header-primary = "$text"
+header-secondary = "$subtext0"
+interactive-muted = "$overlay0"
+
+[appearance]
+density = "default"

@@ -54,14 +54,23 @@ Voxcord's **Layer 1 Proxy & Plugin Runtime** launches the **unmodified, official
 # 1. Run the full offline test suite (unit + mock Discord E2E tests — no Discord account needed)
 cargo test --workspace
 
-# 2. Inspect your local Discord Phoenix installation and built-in plugins
+# 2. Inspect your local Discord Phoenix installation, config, and built-in plugins
 cargo run --bin voxcord -- doctor
 
-# 3. Generate your unique per-machine local CA and view per-user trust instructions
+# 3. Initialize config.toml and your unique per-machine local CA
+cargo run --bin voxcord -- config init
 cargo run --bin voxcord -- ca init
 
-# 4. Start Voxcord (NoTrack + voxcord-state + QuickJS plugins) and launch Discord Phoenix
+# 4. Validate built-in Mana themes or import an existing Vencord/BetterDiscord .theme.css
+cargo run --bin voxcord -- themes validate themes/voxcord-obsidian.toml
+cargo run --bin voxcord -- themes import path/to/your.theme.css -o imported.toml
+
+# 5. Start Voxcord (NoTrack + voxcord-state + QuickJS plugins + authenticated IPC) and launch Phoenix
 cargo run --bin voxcord -- run
+
+# 6. Query live session metrics or toggle plugins while running
+cargo run --bin voxcord -- status
+cargo run --bin voxcord -- plugins disable dev.voxcord.silent-typing
 ```
 
 ---
@@ -70,10 +79,10 @@ cargo run --bin voxcord -- run
 
 | Layer | Crates | Status | Responsibilities |
 |---|---|---|---|
-| **0 · Launcher** | [`voxcord-launcher`](crates/voxcord-launcher) | **Implemented (CLI)** | Multi-channel Phoenix discovery (macOS & Windows), per-machine CA setup, zero-patch `--proxy-server` launch |
+| **0 · Core & Launcher** | [`voxcord-core`](crates/voxcord-core), [`voxcord-launcher`](crates/voxcord-launcher) | **Implemented** | Multi-channel Phoenix discovery (macOS & Windows), `config.toml` persistence, Safe Mode boot counter (`boot.lock`), authenticated local JSON-RPC IPC (`ipc.token`), per-machine CA setup, zero-patch `--proxy-server` launch |
 | **1 · Network & State** | [`voxcord-net`](crates/voxcord-net), [`voxcord-state`](crates/voxcord-state) | **Implemented** | Local TLS proxy (`127.0.0.1`), `NoTrack` (`/science`, `/metrics/v2`, Sentry, Cloudflare K2), `zstd-stream`/`zlib-stream` + JSON/ETF codecs, LRU/SQLite state mirror |
-| **2 · Native Hooks & Themes** | `voxcord-theme`, [`tools/sigscan`](tools/sigscan/macho_sigscan.py) | **Phase 2 (Next)** | Writable `__DATA` Mana token table data patch (`4 × 752` RGBA tokens), TOML themes & CSS importer |
-| **3 · Plugin Runtime & Tests** | [`voxcord-js`](crates/voxcord-js), [`voxcord-mock-discord`](crates/voxcord-mock-discord), [`sdk/types`](sdk/types/index.d.ts), [`plugins/`](plugins) | **Implemented** | Sandboxed QuickJS worker (`32 MiB` heap, `25 ms` watchdog, circuit breaker, capability checks, `eval` disabled), built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`), offline E2E harness |
+| **2 · Theme Engine & Sigscan** | [`voxcord-theme`](crates/voxcord-theme), [`themes/`](themes), [`tools/sigscan`](tools/sigscan/macho_sigscan.py) | **Implemented (Parser & Importer)** | TOML theme schema v1, `0xRRGGBBAA` & HSLA compiler, Vencord/BetterDiscord `.theme.css` importer, sample themes (`voxcord-obsidian`, `catppuccin-mocha`), Mach-O ARM64 `sigscan` prototype |
+| **3 · Plugin Runtime & Tests** | [`voxcord-js`](crates/voxcord-js), [`voxcord-mock-discord`](crates/voxcord-mock-discord), [`sdk/types`](sdk/types/index.d.ts), [`plugins/`](plugins) | **Implemented** | Sandboxed QuickJS worker (`32 MiB` heap, `25 ms` watchdog, circuit breaker, capability checks, `ctx.storage`, live plugin toggle, `eval` disabled), built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`), offline E2E harness |
 
 ---
 
@@ -110,9 +119,10 @@ Voxcord follows a **docs-first workflow** — architecture, threat modeling, and
 ## Roadmap
 
 - [x] **Phase 0 — Architecture, Recon & Feasibility (`Exp 0.1`–`0.5`):** Modular docs, cross-platform `--proxy-server` parity (macOS + Windows), macOS APFS clone PoC, Mana writable table layout & `sigscan`, canonical `NoTrack` telemetry audit.
-- [x] **Phase 1a — Core Rust Workspace & Plugin Runtime:** `voxcord-state` (LRU + SQLite), `voxcord-net` (TLS proxy, `NoTrack`, `zstd`/`zlib`, JSON/ETF), `voxcord-js` (sandboxed QuickJS worker, capabilities, 25 ms watchdog, circuit breaker), `voxcord-launcher` CLI, `voxcord-mock-discord` E2E suite, built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`), cross-platform Rust CI.
-- [ ] **Phase 1b — Companion Settings UI & Persistence:** GPUI companion window (`voxcord-ui`) over authenticated local IPC, plugin settings persistence (`config.toml`), live metrics & plugin toggle dashboard.
-- [ ] **Phase 2 — Theme Engine:** TOML theme parser (`voxcord-theme`), Vencord/BetterDiscord CSS variable importer, live reload, and macOS APFS-clone writable `__DATA` Mana palette patching.
+- [x] **Phase 1a — Core Rust Workspace & Plugin Runtime:** `voxcord-state` (LRU + SQLite), `voxcord-net` (TLS proxy, `NoTrack`, `zstd`/`zlib`, JSON/ETF), `voxcord-js` (sandboxed QuickJS worker, capabilities, 25 ms watchdog, circuit breaker, `ctx.storage`, live plugin toggle), `voxcord-launcher` CLI, `voxcord-mock-discord` E2E suite, built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`), cross-platform Rust CI (`macos-15`, `windows-latest`, `ubuntu-latest`).
+- [x] **Phase 1b (Core) — Config Persistence, Safe Mode & Authenticated IPC:** `voxcord-core` (`config.toml`, `boot.lock` Safe Mode guard, per-session bearer-authenticated JSON-RPC IPC, `voxcord status`, live `plugins enable/disable`).
+- [x] **Phase 2a — Theme Engine & CSS Importer:** `voxcord-theme` (TOML schema v1, `#RGB`/`rgb()`/`hsl()` → packed `0xRRGGBBAA` compiler, Vencord/BetterDiscord `.theme.css` variable importer, sample themes under `themes/`).
+- [ ] **Phase 1b/2b (Next) — Companion Settings UI & Live Theme Application:** Native GPUI companion window (`voxcord-ui`) over authenticated IPC, file-watcher live reload, and macOS APFS-clone writable `__DATA` Mana palette application.
 - [ ] **Phase 3 — Native UI Integration:** Native settings tab inside Phoenix, context menu, chat bar, and badge slots.
 - [ ] **Phase 4 — Automation & Ecosystem:** Automated Ed25519 offset CI, cross-platform installer, and community registry.
 

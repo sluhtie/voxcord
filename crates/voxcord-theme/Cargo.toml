@@ -1,0 +1,15 @@
+[package]
+name = "voxcord-theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Declarative TOML Mana theme parser, color compiler (0xRRGGBBAA), and Vencord/BetterDiscord CSS variable importer"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true

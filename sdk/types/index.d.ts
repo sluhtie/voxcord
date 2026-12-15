@@ -48,6 +48,11 @@ export interface PluginContext {
     warn(message: string): void;
     error(message: string): void;
   };
+  storage: {
+    get<T = unknown>(key: string): T | null;
+    set(key: string, value: unknown): void;
+    delete(key: string): void;
+  };
   state: {
     messages: {
       get(channelId: string, messageId: string): Record<string, unknown> | null;

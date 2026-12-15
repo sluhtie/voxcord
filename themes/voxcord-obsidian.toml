@@ -1,0 +1,44 @@
+schema_version = 1
+
+[meta]
+id = "voxcord-obsidian"
+name = "Voxcord Obsidian"
+author = "Voxcord Team"
+version = "1.0.0"
+description = "Signature Voxcord obsidian, indigo-violet, and phoenix-ember dark theme for Discord Phoenix"
+base = "darker"
+homepage = "https://github.com/sluhtie/voxcord"
+
+[palette]
+void = "#090b10"
+obsidian = "#0d111a"
+slate = "#141a26"
+surface_hover = "#1b2333"
+surface_active = "#242f45"
+text_main = "#e8ecf5"
+text_sub = "#9ca7bf"
+text_muted = "#64708a"
+indigo = "#6366f1"
+ember = "#ff6b4a"
+emerald = "#10b981"
+amber = "#f59e0b"
+
+[tokens]
+background-base-lowest = "$void"
+background-base-lower = "$obsidian"
+background-base-low = "$slate"
+background-mod-subtle = "$surface_hover"
+background-mod-normal = "$surface_active"
+background-brand = "$indigo"
+background-accent = "$ember"
+background-feedback-positive = "$emerald"
+background-feedback-warning = "$amber"
+background-feedback-critical = "$ember"
+text-default = "$text_main"
+text-muted = "$text_muted"
+header-primary = "$text_main"
+header-secondary = "$text_sub"
+interactive-muted = "$text_muted"
+
+[appearance]
+density = "default"

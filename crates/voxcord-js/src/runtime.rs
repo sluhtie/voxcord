@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rquickjs::{Context, Ctx, Function, Runtime};
+use serde::Serialize;
 use serde_json::{json, Value};
 use thiserror::Error;
 
@@ -58,11 +59,12 @@ impl Default for RuntimeConfig {
 }
 
 /// Snapshot status of a loaded plugin.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PluginStatus {
     pub id: String,
     pub name: String,
     pub version: String,
+    pub enabled: bool,
     pub paused: bool,
     pub fault_count: usize,
     pub capabilities: Vec<Capability>,
@@ -73,6 +75,11 @@ enum WorkerCmd {
         pkg: Box<PluginPackage>,
         settings_overrides: HashMap<String, Value>,
         reply: Sender<Result<(), RuntimeError>>,
+    },
+    SetPluginEnabled {
+        plugin_id: String,
+        enabled: bool,
+        reply: Sender<bool>,
     },
     GatewayDispatch {
         event_name: String,
@@ -131,6 +138,7 @@ struct LoadedPluginMeta {
     name: String,
     version: String,
     capabilities: Vec<Capability>,
+    enabled: bool,
     paused: bool,
     faults: VecDeque<Instant>,
 }
@@ -200,6 +208,25 @@ impl PluginRuntime {
             })
             .map_err(|_| RuntimeError::WorkerClosed)?;
         rx.recv().map_err(|_| RuntimeError::WorkerClosed)?
+    }
+
+    /// Enables or disables a loaded plugin at runtime (returns `false` if unknown ID).
+    pub fn set_plugin_enabled(&self, plugin_id: &str, enabled: bool) -> bool {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .tx
+            .lock()
+            .expect("worker tx lock")
+            .send(WorkerCmd::SetPluginEnabled {
+                plugin_id: plugin_id.to_string(),
+                enabled,
+                reply,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        rx.recv().unwrap_or(false)
     }
 
     /// Lists all loaded plugins and their current circuit-breaker status.
@@ -355,6 +382,22 @@ const HARNESS_JS: &str = r#"
                 info(msg) { __host_log(pluginId, "info", String(msg)); },
                 warn(msg) { __host_log(pluginId, "warn", String(msg)); },
                 error(msg) { __host_log(pluginId, "error", String(msg)); },
+            },
+            storage: {
+                get(key) {
+                    requireCap(caps, "storage", pluginId);
+                    const raw = __host_storage_get(pluginId, String(key));
+                    return raw ? JSON.parse(raw) : null;
+                },
+                set(key, value) {
+                    requireCap(caps, "storage", pluginId);
+                    const ok = __host_storage_set(pluginId, String(key), JSON.stringify(value));
+                    if (!ok) throw new Error("Plugin storage quota exceeded (10 MiB)");
+                },
+                delete(key) {
+                    requireCap(caps, "storage", pluginId);
+                    __host_storage_delete(pluginId, String(key));
+                },
             },
             state: {
                 messages: {
@@ -532,12 +575,32 @@ fn run_worker(
                         id: p.id.clone(),
                         name: p.name.clone(),
                         version: p.version.clone(),
+                        enabled: p.enabled,
                         paused: p.paused,
                         fault_count: p.faults.len(),
                         capabilities: p.capabilities.clone(),
                     })
                     .collect();
                 let _ = reply.send(list);
+            }
+            WorkerCmd::SetPluginEnabled {
+                plugin_id,
+                enabled,
+                reply,
+            } => {
+                let mut found = false;
+                for p in &mut plugins {
+                    if p.id == plugin_id {
+                        p.enabled = enabled;
+                        if enabled {
+                            p.paused = false;
+                            p.faults.clear();
+                        }
+                        found = true;
+                        break;
+                    }
+                }
+                let _ = reply.send(found);
             }
             WorkerCmd::LoadPlugin {
                 pkg,
@@ -558,6 +621,7 @@ fn run_worker(
                         name: pkg.manifest.name.clone(),
                         version: pkg.manifest.version.clone(),
                         capabilities: caps,
+                        enabled: true,
                         paused: false,
                         faults: VecDeque::new(),
                     });
@@ -647,6 +711,65 @@ fn install_host_bindings(js: &Ctx<'_>, state: StateMirror) -> Result<(), Runtime
         .set("__host_state_get_guild", get_guild_fn)
         .map_err(|e| RuntimeError::QuickJs(e.to_string()))?;
 
+    // Per-plugin isolated KV storage with 10 MiB quota
+    const MAX_PLUGIN_STORAGE_BYTES: usize = 10 * 1024 * 1024;
+    let kv: Arc<Mutex<HashMap<String, HashMap<String, String>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+
+    let kv_get = kv.clone();
+    globals
+        .set(
+            "__host_storage_get",
+            Function::new(js.clone(), move |plugin_id: String, key: String| {
+                kv_get
+                    .lock()
+                    .expect("kv lock")
+                    .get(&plugin_id)
+                    .and_then(|m| m.get(&key))
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .map_err(|e| RuntimeError::QuickJs(e.to_string()))?,
+        )
+        .map_err(|e| RuntimeError::QuickJs(e.to_string()))?;
+
+    let kv_set = kv.clone();
+    globals
+        .set(
+            "__host_storage_set",
+            Function::new(
+                js.clone(),
+                move |plugin_id: String, key: String, val: String| -> bool {
+                    let mut guard = kv_set.lock().expect("kv lock");
+                    let store = guard.entry(plugin_id).or_default();
+                    let current_bytes: usize = store
+                        .iter()
+                        .filter(|(k, _)| *k != &key)
+                        .map(|(k, v)| k.len() + v.len())
+                        .sum();
+                    if current_bytes + key.len() + val.len() > MAX_PLUGIN_STORAGE_BYTES {
+                        return false;
+                    }
+                    store.insert(key, val);
+                    true
+                },
+            )
+            .map_err(|e| RuntimeError::QuickJs(e.to_string()))?,
+        )
+        .map_err(|e| RuntimeError::QuickJs(e.to_string()))?;
+
+    globals
+        .set(
+            "__host_storage_delete",
+            Function::new(js.clone(), move |plugin_id: String, key: String| {
+                if let Some(store) = kv.lock().expect("kv lock").get_mut(&plugin_id) {
+                    store.remove(&key);
+                }
+            })
+            .map_err(|e| RuntimeError::QuickJs(e.to_string()))?,
+        )
+        .map_err(|e| RuntimeError::QuickJs(e.to_string()))?;
+
     Ok(())
 }
 
@@ -707,7 +830,7 @@ fn dispatch_gateway_to_plugins(
     let mut changed = false;
 
     for plugin in plugins.iter_mut() {
-        if plugin.paused {
+        if !plugin.enabled || plugin.paused {
             continue;
         }
         let Ok(data_json) = serde_json::to_string(&current_data) else {
@@ -793,7 +916,7 @@ fn dispatch_http_to_plugins(
     .to_string();
 
     for plugin in plugins.iter_mut() {
-        if plugin.paused {
+        if !plugin.enabled || plugin.paused {
             continue;
         }
         watchdog.arm(budget);
@@ -1018,6 +1141,54 @@ mod tests {
             statuses[0].paused,
             "circuit breaker should have paused plugin"
         );
+        rt.shutdown();
+    }
+
+    #[test]
+    fn supports_capability_gated_storage_and_live_toggle() {
+        let state = StateMirror::default();
+        let rt = PluginRuntime::spawn(state, RuntimeConfig::default()).unwrap();
+
+        let pkg = PluginPackage::from_source(
+            make_manifest(
+                "dev.voxcord.counter",
+                &[
+                    Capability::GatewayRead,
+                    Capability::GatewayModify,
+                    Capability::Storage,
+                ],
+            ),
+            r#"
+            export default definePlugin({
+                start(ctx) {
+                    ctx.gateway.intercept("MESSAGE_CREATE", (evt, action) => {
+                        const n = (ctx.storage.get("count") || 0) + 1;
+                        ctx.storage.set("count", n);
+                        action.modify({ ...evt, seen_count: n });
+                    });
+                },
+            });
+            "#,
+        )
+        .unwrap();
+        rt.load_plugin(pkg, HashMap::new()).unwrap();
+
+        match rt.on_gateway_dispatch("MESSAGE_CREATE", &json!({"id": "1"})) {
+            GatewayAction::Modify(d) => assert_eq!(d["seen_count"], 1),
+            other => panic!("expected Modify, got {other:?}"),
+        }
+
+        assert!(rt.set_plugin_enabled("dev.voxcord.counter", false));
+        assert!(matches!(
+            rt.on_gateway_dispatch("MESSAGE_CREATE", &json!({"id": "2"})),
+            GatewayAction::Pass
+        ));
+
+        assert!(rt.set_plugin_enabled("dev.voxcord.counter", true));
+        match rt.on_gateway_dispatch("MESSAGE_CREATE", &json!({"id": "3"})) {
+            GatewayAction::Modify(d) => assert_eq!(d["seen_count"], 2),
+            other => panic!("expected Modify, got {other:?}"),
+        }
         rt.shutdown();
     }
 }
