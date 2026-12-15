@@ -149,8 +149,28 @@ static void shared_string_to_c(const uint8_t *ss, char *out, size_t cap) {
 // does: re-sends "window became key" to the window's delegate. Discord's UI layer handles
 // that by refreshing the window (and defers the work to its own executor), which re-renders
 // the cached settings content view so the page-selector override takes effect.
+// Strategy is selectable via VOXCORD_REDRAW_MODE so several can be tried without rebuilding:
+//   backing    - tell the GPUI view its backing properties changed (resize → full refresh)
+//   appearance - tell the GPUI view its effective appearance changed (→ full refresh)
+//   keytoggle  - really move key focus to a hidden helper window and back (what a screenshot did)
+//   key        - re-send windowDidBecomeKey: (tested: no effect)
+static NSWindow *g_focus_helper = nil;
+
+static void voxcord_log_redraw_once(const char *mode, const char *detail) {
+    static char logged[8][16];
+    static int nlogged = 0;
+    for (int i = 0; i < nlogged; i++) {
+        if (strcmp(logged[i], mode) == 0) return;
+    }
+    if (nlogged < 8) {
+        snprintf(logged[nlogged++], sizeof(logged[0]), "%s", mode);
+    }
+    char buf[200];
+    snprintf(buf, sizeof(buf), "full redraw requested via mode=%s (%s)", mode, detail);
+    voxcord_log(buf);
+}
+
 static void voxcord_request_full_redraw(void) {
-    static bool logged_ok = false;
     static bool logged_missing = false;
     NSWindow *win = [NSApp keyWindow] ?: [NSApp mainWindow];
     if (!win || !win.isKeyWindow) {
@@ -160,6 +180,52 @@ static void voxcord_request_full_redraw(void) {
         }
         return;
     }
+
+    const char *mode = getenv("VOXCORD_REDRAW_MODE");
+    if (!mode || !mode[0]) mode = "backing";
+    NSView *view = win.contentView;
+
+    if (strcmp(mode, "backing") == 0) {
+        if ([view respondsToSelector:@selector(viewDidChangeBackingProperties)]) {
+            [view viewDidChangeBackingProperties];
+            voxcord_log_redraw_once(mode, object_getClassName(view));
+        } else {
+            voxcord_log_redraw_once(mode, "view does not respond");
+        }
+        return;
+    }
+    if (strcmp(mode, "appearance") == 0) {
+        if ([view respondsToSelector:@selector(viewDidChangeEffectiveAppearance)]) {
+            [view viewDidChangeEffectiveAppearance];
+            voxcord_log_redraw_once(mode, object_getClassName(view));
+        } else {
+            voxcord_log_redraw_once(mode, "view does not respond");
+        }
+        return;
+    }
+    if (strcmp(mode, "keytoggle") == 0) {
+        if (!g_focus_helper) {
+            g_focus_helper = [[NSWindow alloc] initWithContentRect:NSMakeRect(-20000, -20000, 1, 1)
+                                                         styleMask:NSWindowStyleMaskTitled
+                                                           backing:NSBackingStoreBuffered
+                                                             defer:NO];
+            g_focus_helper.alphaValue = 0.0;
+            g_focus_helper.releasedWhenClosed = NO;
+            g_focus_helper.excludedFromWindowsMenu = YES;
+        }
+        NSWindow *discordWin = win;
+        [g_focus_helper orderFrontRegardless];
+        [g_focus_helper makeKeyWindow];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_MSEC)),
+                       dispatch_get_main_queue(), ^{
+                           [discordWin makeKeyAndOrderFront:nil];
+                           [g_focus_helper orderOut:nil];
+                       });
+        voxcord_log_redraw_once(mode, "helper window");
+        return;
+    }
+
+    // mode == "key" (or unknown): re-send windowDidBecomeKey:
     id target = nil;
     if ([win.delegate respondsToSelector:@selector(windowDidBecomeKey:)]) {
         target = win.delegate;
@@ -176,13 +242,7 @@ static void voxcord_request_full_redraw(void) {
     NSNotification *note =
         [NSNotification notificationWithName:NSWindowDidBecomeKeyNotification object:win];
     [target windowDidBecomeKey:note];
-    if (!logged_ok) {
-        logged_ok = true;
-        char buf[160];
-        snprintf(buf, sizeof(buf), "requested full window redraw via key-status refresh (%s)",
-                 object_getClassName(target));
-        voxcord_log(buf);
-    }
+    voxcord_log_redraw_once("key", object_getClassName(target));
 }
 
 // ---- Native Embedded WKWebView Panel Inside Discord's NSWindow ----
@@ -505,6 +565,21 @@ static void hook_push_entry(void *vec, PhoenixSidebarEntry *entry) {
     uint32_t tag = 0;
     memcpy(&tag, &entry->raw[0], sizeof(tag));
 
+    // Diagnostics: non-row entries (headings, separators, and — as it turned out — the
+    // *selected* row, which is a different variant) are logged with their first 0x40 bytes.
+    if (tag != 0 && g_diag_dump_pending && g_diag_dumps_done < 6) {
+        char s8[48], s20[48], hex[2 * 0x40 + 1];
+        shared_string_to_c(&entry->raw[8], s8, sizeof(s8));
+        shared_string_to_c(&entry->raw[0x20], s20, sizeof(s20));
+        for (int i = 0; i < 0x40; i++) {
+            snprintf(&hex[2 * i], 3, "%02x", entry->raw[i]);
+        }
+        char line[320];
+        snprintf(line, sizeof(line), "diag entry tag=%u s8=%s s20=%s 00..40=%s", tag, s8, s20,
+                 hex);
+        voxcord_log(line);
+    }
+
     if (tag == 0) {
         // Borrow a normal row's valid icon ID (first non-logout row)
         if (!shared_string_equals(&entry->raw[8], "us-logout")) {
@@ -516,7 +591,7 @@ static void hook_push_entry(void *vec, PhoenixSidebarEntry *entry) {
 
             // Diagnostics: log this row's id/label and tail bytes (0x60..0xa8) so we can find
             // the field behind Discord's "selected" highlight.
-            if (g_diag_dump_pending && g_diag_dumps_done < 4) {
+            if (g_diag_dump_pending && g_diag_dumps_done < 6) {
                 char id[48], label[48], hex[2 * 0x48 + 1];
                 shared_string_to_c(&entry->raw[8], id, sizeof(id));
                 shared_string_to_c(&entry->raw[0x20], label, sizeof(label));
@@ -539,7 +614,7 @@ static void hook_push_entry(void *vec, PhoenixSidebarEntry *entry) {
         }
 
         // End of this sidebar build: close out a pending diagnostics dump.
-        if (g_diag_dump_pending && g_diag_dumps_done < 4) {
+        if (g_diag_dump_pending && g_diag_dumps_done < 6) {
             g_diag_dump_pending = 0;
             g_diag_dumps_done++;
             voxcord_log("diag end of sidebar build");
