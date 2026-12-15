@@ -150,13 +150,17 @@
     --dc-green-hover: #1a6334;
     --dc-off: #80848e;         /* toggle off                           */
     --dc-hover: rgba(255,255,255,0.025);
+    --dc-scroll: #66676f;       /* settings scrollbar thumb (measured from Discord Phoenix)       */
+    --dc-scroll-hover: #80828b;
   }
   body.embedded {
     background: var(--dc-bg);
     color: var(--dc-text-2);
     font-family: "gg sans", "ABC Ginto Normal", "Noto Sans", -apple-system,
                  BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, sans-serif;
-    min-height: 100vh;
+    /* Body is the fixed-height scroll container (so body::-webkit-scrollbar below styles the
+       real scrollbar — a min-height body would grow and let the viewport scroll instead). */
+    height: 100vh; box-sizing: border-box;
     /* Native app feel: no webpage text-selection or caret on labels/controls */
     -webkit-user-select: none; user-select: none; cursor: default;
   }
@@ -272,6 +276,23 @@
   }
   body.embedded .banner { border-radius: 4px; }
   body.embedded .muted { color: var(--dc-faint); }
+
+  /* Match Discord Phoenix's settings scrollbar exactly: an ~8px rounded grey thumb inside a
+     transparent ~14px gutter that TAKES space at the content's right edge (not the fat light-grey
+     macOS overlay bar WebKit shows by default). Styling ::-webkit-scrollbar also replaces the
+     overlay bar with this legacy-style one, which is what Discord itself does. */
+  body.embedded { overflow-y: scroll; overflow-x: hidden; }
+  body.embedded::-webkit-scrollbar { width: 14px; height: 14px; }
+  body.embedded::-webkit-scrollbar-thumb {
+    background-color: var(--dc-scroll);
+    border: 3px solid transparent;
+    background-clip: padding-box;
+    border-radius: 8px;
+    min-height: 40px;
+  }
+  body.embedded::-webkit-scrollbar-thumb:hover { background-color: var(--dc-scroll-hover); }
+  body.embedded::-webkit-scrollbar-track,
+  body.embedded::-webkit-scrollbar-corner { background-color: transparent; border: none; }
 </style>
 <!-- Injected by the UI server: overrides the embedded panel's --dc-* palette with the active
      Voxcord theme's colors so the panel matches the themed Discord it sits inside. Empty when
