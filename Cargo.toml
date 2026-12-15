@@ -33,10 +33,10 @@ futures-util = "0.3"
 getrandom = "0.2"
 http = "1"
 httparse = "1"
-lru = "0.12"
+lru = "0.19"
 rcgen = { version = "0.13", features = ["ring", "pem", "x509-parser"] }
 rquickjs = "0.9"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
