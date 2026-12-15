@@ -27,16 +27,6 @@
     min-height: 100vh;
   }
   main { max-width: 1060px; margin: 28px auto; padding: 0 24px 60px; display: grid; gap: 22px; }
-  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 14px; }
-  .stat {
-    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-    padding: 16px 18px;
-  }
-  .stat .label { font-size: 11px; color: var(--sub); text-transform: uppercase; letter-spacing: 0.06em; }
-  .stat .val { font-size: 26px; font-weight: 700; margin-top: 6px; }
-  .stat .val.indigo { color: #818cf8; }
-  .stat .val.ember { color: var(--ember); }
-  .stat .val.emerald { color: var(--emerald); }
   section {
     background: var(--card); border: 1px solid var(--border); border-radius: 16px;
     padding: 20px 22px;
@@ -195,25 +185,51 @@
   }
   body.embedded section h2 .muted { font-weight: 500; }
 
-  /* Overview metrics → clean Discord-style key/value rows */
-  body.embedded .stats {
-    display: block; margin: 0;
+  /* Overview metrics → KPI cards. 6-column grid: two wide headline cards on top, three network
+     cards below. Card surface = a faint text-colour lift over the content bg, so it follows any theme. */
+  body.embedded .kpis {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 12px; margin: 0 0 32px;
   }
-  body.embedded .stat {
-    background: transparent; border: none; border-radius: 0;
-    padding: 14px 0; display: flex; align-items: center;
-    justify-content: space-between;
-    border-bottom: 1px solid var(--dc-divider);
+  body.embedded .kpi {
+    --kpi-accent: var(--dc-brand);
+    grid-column: span 2; min-width: 0;
+    display: flex; flex-direction: column;
+    padding: 14px 16px 15px;
+    background: color-mix(in srgb, var(--dc-text) 3.5%, var(--dc-bg));
+    border: 1px solid var(--dc-divider); border-radius: 8px;
   }
-  body.embedded .stat .label {
-    font-size: 15px; font-weight: 500; color: var(--dc-text-2);
-    text-transform: none; letter-spacing: 0;
+  body.embedded .kpi.wide { grid-column: span 3; }
+  body.embedded .kpi-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  body.embedded .kpi-icon {
+    width: 24px; height: 24px; flex-shrink: 0; border-radius: 6px;
+    display: grid; place-items: center;
+    color: var(--kpi-accent);
+    background: color-mix(in srgb, var(--kpi-accent) 16%, transparent);
   }
-  body.embedded .stat .val,
-  body.embedded .stat .val.indigo,
-  body.embedded .stat .val.ember,
-  body.embedded .stat .val.emerald {
-    font-size: 15px; font-weight: 600; margin: 0; color: var(--dc-text);
+  body.embedded .kpi-icon svg {
+    width: 14px; height: 14px; display: block;
+    fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+  }
+  body.embedded .kpi-label {
+    font-size: 13px; font-weight: 600; color: var(--dc-muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  body.embedded .kpi-val {
+    margin-top: 12px;
+    font-size: 28px; font-weight: 600; line-height: 1.1; letter-spacing: -0.01em;
+    color: var(--dc-text); font-variant-numeric: tabular-nums;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  body.embedded .kpi-sub {
+    margin-top: 4px; font-size: 12px; color: var(--dc-faint);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  /* Narrow content pane: two cards per row (the last one full width). */
+  @media (max-width: 600px) {
+    body.embedded .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    body.embedded .kpi, body.embedded .kpi.wide { grid-column: span 1; }
+    body.embedded .kpi:last-child { grid-column: span 2; }
   }
 
   /* Plugin & theme rows → flat list with dividers */
@@ -300,12 +316,47 @@
 </div>
 <main>
  <div class="embed-content">
-  <div class="stats" id="sec-overview">
-    <div class="stat"><div class="label">NoTrack Blocked</div><div id="m-notrack" class="val emerald">—</div></div>
-    <div class="stat"><div class="label">HTTP Intercepted</div><div id="m-http" class="val indigo">—</div></div>
-    <div class="stat"><div class="label">Gateway Events</div><div id="m-gw" class="val indigo">—</div></div>
-    <div class="stat"><div class="label">Events Modified</div><div id="m-mod" class="val ember">—</div></div>
-    <div class="stat"><div class="label">Cached Messages</div><div id="m-msgs" class="val">—</div></div>
+  <div class="kpis" id="sec-overview">
+    <div class="kpi wide" style="--kpi-accent: var(--dc-green)">
+      <div class="kpi-head">
+        <span class="kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></span>
+        <span class="kpi-label">NoTrack Blocked</span>
+      </div>
+      <div id="m-notrack" class="kpi-val">—</div>
+      <div class="kpi-sub">Tracking requests stopped</div>
+    </div>
+    <div class="kpi wide">
+      <div class="kpi-head">
+        <span class="kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 0 1-11.5 7.2L4 20l.9-4.3A8 8 0 1 1 20 12z"/></svg></span>
+        <span class="kpi-label">Cached Messages</span>
+      </div>
+      <div id="m-msgs" class="kpi-val">—</div>
+      <div class="kpi-sub">Kept in the local message cache</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-head">
+        <span class="kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></span>
+        <span class="kpi-label">HTTP Intercepted</span>
+      </div>
+      <div id="m-http" class="kpi-val">—</div>
+      <div class="kpi-sub">API requests routed</div>
+    </div>
+    <div class="kpi" style="--kpi-accent: #f0b232">
+      <div class="kpi-head">
+        <span class="kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z"/></svg></span>
+        <span class="kpi-label">Gateway Events</span>
+      </div>
+      <div id="m-gw" class="kpi-val">—</div>
+      <div class="kpi-sub">Realtime events seen</div>
+    </div>
+    <div class="kpi" style="--kpi-accent: #eb459e">
+      <div class="kpi-head">
+        <span class="kpi-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19l-4 1z"/><path d="M14 7l3 3"/></svg></span>
+        <span class="kpi-label">Events Modified</span>
+      </div>
+      <div id="m-mod" class="kpi-val">—</div>
+      <div class="kpi-sub">Rewritten by plugins</div>
+    </div>
   </div>
 
   <section id="sec-themes">
@@ -427,11 +478,12 @@ async function refresh() {
     ]);
 
     if (!status.error) {
-      document.getElementById("m-notrack").textContent = status.metrics.notrack_blocked;
-      document.getElementById("m-http").textContent = status.metrics.http_intercepted;
-      document.getElementById("m-gw").textContent = status.metrics.gateway_events_seen;
-      document.getElementById("m-mod").textContent = status.metrics.gateway_events_modified;
-      document.getElementById("m-msgs").textContent = status.state.messages;
+      const fmt = (n) => (typeof n === "number" ? n.toLocaleString("en-US") : "—");
+      document.getElementById("m-notrack").textContent = fmt(status.metrics.notrack_blocked);
+      document.getElementById("m-http").textContent = fmt(status.metrics.http_intercepted);
+      document.getElementById("m-gw").textContent = fmt(status.metrics.gateway_events_seen);
+      document.getElementById("m-mod").textContent = fmt(status.metrics.gateway_events_modified);
+      document.getElementById("m-msgs").textContent = fmt(status.state.messages);
     }
 
     if (Array.isArray(plugins)) {
