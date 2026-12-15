@@ -1,6 +1,6 @@
 # Voxcord — Architecture & Development Plan
 
-> **Status:** Phase 1 Complete + Phase 2a Implemented (8-Crate Rust Workspace, Authenticated IPC, Safe Mode, Companion Settings UI, QuickJS Plugins, TOML Theme Engine & CSS Importer — Cross-Platform CI & Security Audit Active)  
+> **Status:** Phases 0–3 Complete; Phase 3b (macOS native settings content) landed and in active polish. 8-crate Rust workspace, authenticated IPC, Safe Mode, Companion UI, QuickJS plugins, TOML theme engine + CSS importer, isolated APFS clone with stable signing, and a **native VOXCORD settings category whose pages are drawn by Discord's own GPUI renderer** (no WebView). Cross-platform CI & security audit active.  
 > **Date:** December 15, 2026  
 > **Reference Build:** Discord Phoenix `2.0.101321` (macOS ARM64)  
 > **Initial Target Platforms:** macOS (ARM64) & Windows (x64) in parallel (Linux architecturally planned)  
@@ -163,47 +163,51 @@ voxcord/
 
 ## 6. Roadmap & Milestones
 
-### Phase 0: Documentation, Recon & Go/No-Go (CURRENT)
-Full experimental instructions live in [recon/phase-0-runbook.md](recon/phase-0-runbook.md).
+### Phase 0: Documentation, Recon & Go/No-Go ✅ COMPLETE
+Full experimental instructions live in [recon/phase-0-runbook.md](recon/phase-0-runbook.md); results in [recon/phase-0-results.md](recon/phase-0-results.md).
 
 - [x] Author complete architecture, specification, workflow, and recon documentation under `docs/`.
-- [ ] **Exp 0.1 — `LIBDISCORD_*` Environment Variables (macOS & Windows):** Test against a local dummy server (HTTP/HTTPS, WebSocket, TLS/pinning, `resume_gateway_url`, compression & encoding format capture).
-- [ ] **Exp 0.2 — macOS Re-Sign & Dylib Injection:** Test an isolated APFS clone of `phoenix-2.0.101321/Discord.app` with a probe dylib (`LC_LOAD_DYLIB`); record login, Keychain, Voice/DAVE, and crash-handler behavior.
-- [ ] **Exp 0.3 — Windows Phoenix Recon & DLL Proxy PoC:** Inspect the Windows Phoenix installation (layout, updater, signing, strings) and validate a minimal `version.dll` proxy loader.
-- [ ] **Exp 0.4 — Disassembly PoC & `sigscan`:** Locate Gateway dispatch and Mana token resolution in Ghidra/Binary Ninja (macOS ARM64 & Windows x64) via `.rs` string anchors and build a reproducible `sigscan` prototype.
-- [ ] **Exp 0.5 — Anti-Tamper, `exediff` & Telemetry Audit:** Check for integrity checks, updater behavior around modified files, and enumerate all Sentry/`errmon`/analytics endpoints.
+- [x] **Exp 0.1 — `LIBDISCORD_*` & `--proxy-server`:** macOS + Windows parity confirmed — env vars ignored, but `--proxy-server=http://127.0.0.1:<port>` intercepts REST + Gateway with no cert pinning.
+- [x] **Exp 0.2 — macOS Re-Sign & Dylib Injection:** isolated APFS clone + `LC_LOAD_DYLIB` + local re-sign works; malloc self-reexec pass identified.
+- [x] **Exp 0.3 — Windows Phoenix Recon:** build/layout parity confirmed (DLL-sideloading PoC intentionally not pursued).
+- [x] **Exp 0.4 — Disassembly PoC & `sigscan`:** writable `__DATA` Mana table (`4 × 752` `u32` RGBA) + Mach-O `sigscan` prototype.
+- [x] **Exp 0.5 — Anti-Tamper, `exediff` & Telemetry Audit:** no anti-debug traps; canonical `NoTrack` blocklist enumerated.
 
-**Phase 0 Exit Criteria:** Documented results for macOS & Windows, clear transport decision for Layer 1 (proxy vs. in-process), and confirmed injection paths for both platforms.
-
----
-
-### Phase 1: MVP — Working Core, Data Layer & Plugin Runtime
-- [ ] Bootstrap Cargo workspace, CI pipelines (macOS + Windows), and `voxcord-mock-discord`.
-- [ ] Layer 0 on **Windows** (DLL proxy) and **macOS** (per Phase 0 outcome) with **Safe Mode**, boot counter, and multi-channel discovery.
-- [ ] Layer 1 (`voxcord-net` + `voxcord-state`): REST/Gateway interception (compression/encoding/resume), state mirror, and always-on **`NoTrack`** (analytics & Sentry blocked).
-- [ ] Layer 3 (`voxcord-js` + `@voxcord/types`): QuickJS worker, manifest capabilities, 25 ms timeout guard, token redaction, `.vxplugin` loader.
-- [ ] Companion window (`voxcord-ui`) over authenticated local IPC for plugin toggles, settings, status, and redacted logs.
-- [ ] First 5 built-in plugins: `NoTrack`, `MessageLogger`, `SilentTyping`, `Experiments`, `ClientThemeUnlock`.
-
-**Phase 1 Exit Criteria:** Voxcord runs reliably on macOS and Windows against Phoenix, survives crashes via Safe Mode, and executes custom TypeScript plugins against both live and mock gateways.
+**Phase 0 Exit Criteria — met:** zero-patch `--proxy-server` transport chosen for Layer 1; injection paths confirmed for macOS.
 
 ---
 
-### Phase 2: Theme Engine (`voxcord-theme`)
-- [ ] Layer 2 infrastructure: Ed25519-signed `offsets.json` + runtime signature verification + graceful degradation.
-- [ ] Mana token overrides (data patch or resolver hook) on macOS ARM64 and Windows x64.
-- [ ] Voxcord theme format (TOML/JSON), full token catalog, and validation.
-- [ ] Vencord/BetterDiscord CSS variable importer (`.theme.css` → `.toml`).
-- [ ] Live reload via filesystem watcher + theme manager & token inspector in `voxcord-ui`.
+### Phase 1: MVP — Working Core, Data Layer & Plugin Runtime ✅ COMPLETE
+- [x] Bootstrap Cargo workspace, CI pipelines (macOS + Windows + Linux), and `voxcord-mock-discord`.
+- [x] Layer 0 (macOS, zero-patch `--proxy-server`) with **Safe Mode**, `boot.lock` counter, and multi-channel discovery.
+- [x] Layer 1 (`voxcord-net` + `voxcord-state`): REST/Gateway interception (`zstd`/`zlib`, JSON/ETF, resume), state mirror, and always-on **`NoTrack`** (analytics, Sentry & Cloudflare K2 blocked).
+- [x] Layer 3 (`voxcord-js` + `@voxcord/types`): QuickJS worker, manifest capabilities, 25 ms timeout guard, token redaction, circuit breaker, `ctx.storage`.
+- [x] Companion window (`voxcord-ui`) over authenticated local IPC for plugin toggles, settings, status, and redacted logs.
+- [x] Built-in plugins: `NoTrack`, `MessageLogger`, `SilentTyping`, `LocalNicknames`, `CleanLinks`, `NoReplyMention`.
 
-**Phase 2 Exit Criteria:** Arbitrary color palettes apply live across the Phoenix UI via TOML or imported `.theme.css` on both platforms.
+**Phase 1 Exit Criteria — met:** Voxcord runs against live Phoenix on macOS, survives crashes via Safe Mode, and executes plugins against live & mock gateways. (Windows DLL loader deferred; macOS proxy path is the primary target.)
 
 ---
 
-### Phase 3: Native UI Integration
-- [ ] Dedicated "Voxcord" section integrated directly into `discord_desktop_user_settings`.
+### Phase 2: Theme Engine (`voxcord-theme`) ✅ COMPLETE
+- [x] Mana token overrides via safe, exact-length `__DATA` catalog patch on macOS ARM64 (isolated APFS clone; original Discord untouched).
+- [x] Voxcord theme format (TOML schema v1), token catalog, and validation (`themes validate`).
+- [x] Vencord/BetterDiscord CSS variable importer (`.theme.css` → `.toml`).
+- [x] Live reload via filesystem watcher + theme manager (1-click apply & auto-restart) in `voxcord-ui`.
+- [ ] Layer 2 Ed25519-signed `offsets.json` + runtime signature verification (deferred to Phase 4 automation; offsets are currently resolved dynamically at launch via string/function-table anchors).
+
+**Phase 2 Exit Criteria — met (macOS):** arbitrary palettes apply live across the Phoenix UI via TOML or imported `.theme.css`.
+
+---
+
+### Phase 3: Native UI Integration ✅ COMPLETE (macOS) + Phase 3b landed
+- [x] Dedicated **VOXCORD** category (`Voxcord`, `Plugins`, `Themes`) injected directly into Discord Phoenix's live GPUI User Settings sidebar above `Log Out` (hooked `Vec<SidebarListEntry>::push`, dynamically resolved).
+- [x] **Phase 3b — native content pages:** Voxcord's settings pages are drawn by **Discord's own GPUI renderer** (no WebView). Our click routes Discord's content-render to a hooked function and substitutes per-tab Voxcord text at the single point Discord supplies the page string — native dynamic Plugin/Theme lists without reconstructing a GPUI element tree. Redraw forced via a key-window round-trip; clone signed with a stable Apple Development identity (no keychain re-prompt). See [recon/phase-3b-native-content.md](recon/phase-3b-native-content.md).
+- [ ] Live per-plugin on/off state on the native rows + **click-to-toggle** (in progress).
 - [ ] Declarative plugin UI API: context menu items, chat bar buttons, custom badges.
-- [ ] Curated, maintainable visibility/layout toggles (replacing common CSS hide snippets).
+- [ ] Windows native settings integration (macOS-first; the proxy/plugin/theme layers already run cross-platform).
+
+> **Tooling note:** native UI reverse engineering uses an on-demand decompiler (`radare2` + `r2ghidra`, targeted `pdg` per function) plus an automated macOS test loop (synthetic clicks/scrolls via CGEvent, window screenshots via `screencapture`). All injection is on the isolated APFS clone; the original signed Discord is never modified.
 
 ---
 

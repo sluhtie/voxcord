@@ -202,8 +202,34 @@ events here; trackpad-style continuous scroll events with phases work.
 The selected page is therefore a different variant, which is why clearing `+0xa2` on rows did not
 remove its highlight.
 
-### Remaining polish
-- The content header shows the previously selected page's title (e.g. "Developer"), and that
-  page's sidebar row stays highlighted (double highlight). Both come from Discord's own
-  selection state staying on the real page.
-- The page body is still only the patched placeholder text; next is real native content.
+## Dynamic native content (shipped, 2026-12-15)
+
+The placeholder page renders its body from a `(ptr,len)` `&str` that a shared **LLVM machine-
+outlined** helper stashes (`stp x8,x9,[sp,#0x30]; mov w8,#1; stp x8,xzr,[sp,#0x40]; ret`). Rather
+than reconstruct Discord's GPUI element tree (the developer page that has real toggles is ~1370
+instructions and inlines its rows — there is no reusable "toggle row" builder to call), we
+override **only that one helper** and only when:
+
+1. a Voxcord tab is active (`g_active_voxcord_tab != 0`), and
+2. the string being stashed is exactly the placeholder default (guarded by its recorded runtime
+   address, `VOXCORD_NOTPORTED_RVA` = file offset `0xcbff785`).
+
+Then we substitute a per-tab buffer (`g_vox_text` / `g_vox_text_len`) built on click
+(`voxcord_build_page_text`). Every other string stash is reproduced byte-for-byte, so the shared
+helper stays safe for the rest of the app.
+
+The helper is located at launch as the `BL` target inside the placeholder render whose first
+instruction is `stp x8,x9,[sp,#0x30]` (`0xa90327e8`); the override is `voxcord_defstr_repl`.
+
+**Verified via automated screenshots:** clicking **Plugins** shows a native list of the built-in
+plugins, **Themes** shows the theme list, newlines honored, drawn by Discord's own renderer, with
+correct sidebar highlighting and normal categories still working.
+
+## Remaining work
+- **Live per-plugin on/off state** in the list (read config / IPC) and **click-to-toggle** on the
+  native rows (content hit-testing via the global mouse-down monitor, mapping click-Y → plugin).
+- The content **header** still shows the previously selected page's title (e.g. "Account"), and
+  that page's sidebar row keeps Discord's own highlight (double highlight). Both come from
+  Discord's selection state staying on the real page; cosmetic, addressed after toggling.
+- Real native switch widgets are intentionally **not** pursued (would mean reconstructing dozens
+  of GPUI builder calls per row from machine code — fragile, breaks on updates).
