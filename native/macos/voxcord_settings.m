@@ -66,6 +66,14 @@ static char g_ui_base_url[256] = "http://127.0.0.1:18445";
 // External (non-static) so the page-selector asm replacement can reference it via @PAGE.
 volatile int g_active_voxcord_tab = 0; // 0=none, 1=overview, 2=plugins, 3=themes
 
+// Dynamic native page text. Discord renders its "not ported" placeholder from a (ptr,len) &str;
+// we swap that for g_vox_text / g_vox_text_len (built per tab on click) while a Voxcord tab is
+// active and the string being stashed is exactly the placeholder's default. These are external
+// so the outlined-helper asm override can reference them via @PAGE.
+char g_vox_text[4096] = "Voxcord";
+volatile uint64_t g_vox_text_len = 7;
+volatile uintptr_t g_notported_addr = 0; // runtime address of Discord's placeholder default &str
+
 // Diagnostics: dump the real sidebar rows of the next build(s) to the log so we can find the
 // field Discord uses for its "selected" highlight. Bounded to a few dumps per launch.
 static volatile int g_diag_dump_pending = 1; // also dump the very first build (nothing active)
@@ -438,6 +446,41 @@ static void voxcord_drop_noop(void *self_ptr) {
     (void)self_ptr;
 }
 
+// Builds the dynamic native page text for a Voxcord tab into g_vox_text. (Live plugin/theme
+// state wiring comes next; for now the known built-ins are listed.)
+static void voxcord_build_page_text(int tab) {
+    int n = 0;
+    switch (tab) {
+        case 2: // Plugins
+            n = snprintf(g_vox_text, sizeof(g_vox_text),
+                         "Plugins\n\n"
+                         "MessageLogger\n"
+                         "SilentTyping\n"
+                         "LocalNicknames\n"
+                         "CleanLinks\n"
+                         "NoReplyMention");
+            break;
+        case 3: // Themes
+            n = snprintf(g_vox_text, sizeof(g_vox_text),
+                         "Themes\n\n"
+                         "Voxcord Obsidian\n"
+                         "Catppuccin Mocha\n"
+                         "Dracula\n"
+                         "Nord\n"
+                         "Rose Pine");
+            break;
+        default: // Voxcord overview
+            n = snprintf(g_vox_text, sizeof(g_vox_text),
+                         "Voxcord\n\n"
+                         "Native client mod for Discord Phoenix.\n"
+                         "Open Plugins or Themes in the sidebar.");
+            break;
+    }
+    if (n < 0) n = 0;
+    if ((size_t)n >= sizeof(g_vox_text)) n = sizeof(g_vox_text) - 1;
+    g_vox_text_len = (uint64_t)n;
+}
+
 // Phase 3b diagnostic: GPUI invokes this row's Box<dyn Fn> on click. We log the extra
 // argument registers (x1..x4) it passes so we can learn the click-handler ABI — if Discord
 // hands us a &mut Window / &mut App (GPUI context), we can drive a native re-render from here.
@@ -446,6 +489,7 @@ static void voxcord_row_clicked(void *self_ptr, void *a1, void *a2, void *a3, vo
     VoxcordClickCtx *ctx = (VoxcordClickCtx *)self_ptr;
     int tab = ctx ? ctx->tab_id : 1;
     g_last_voxcord_click_ms = now_ms();
+    voxcord_build_page_text(tab);
     g_active_voxcord_tab = tab;
 
     char buf[200];
@@ -814,6 +858,37 @@ __asm__(".section __TEXT,__text\n"
 extern void voxcord_selector_repl(void);
 static void *g_selector_tramp = NULL; // unused (full replacement); kept for installer API.
 
+// Override of the LLVM-outlined helper that stashes a (ptr,len) &str for the placeholder page
+// (`stp x8,x9,[sp,#0x30]; mov w8,#1; stp x8,xzr,[sp,#0x40]; ret`). This helper is shared across
+// the binary, so we override ONLY when a Voxcord tab is active AND the string being stashed is
+// exactly the placeholder's default string — then we substitute g_vox_text / g_vox_text_len.
+// Everything else is reproduced faithfully. x16/x17 are caller-saved (safe to use in a leaf).
+__asm__(".section __TEXT,__text\n"
+        ".p2align 2\n"
+        ".globl _voxcord_defstr_repl\n"
+        "_voxcord_defstr_repl:\n"
+        "    adrp x16, _g_active_voxcord_tab@PAGE\n"
+        "    add  x16, x16, _g_active_voxcord_tab@PAGEOFF\n"
+        "    ldr  w16, [x16]\n"
+        "    cbz  w16, 1f\n"
+        "    adrp x17, _g_notported_addr@PAGE\n"
+        "    add  x17, x17, _g_notported_addr@PAGEOFF\n"
+        "    ldr  x17, [x17]\n"
+        "    cmp  x8, x17\n"
+        "    b.ne 1f\n"
+        "    adrp x8, _g_vox_text@PAGE\n"
+        "    add  x8, x8, _g_vox_text@PAGEOFF\n"
+        "    adrp x9, _g_vox_text_len@PAGE\n"
+        "    add  x9, x9, _g_vox_text_len@PAGEOFF\n"
+        "    ldr  x9, [x9]\n"
+        "1:\n"
+        "    stp  x8, x9, [sp, #0x30]\n"
+        "    mov  w8, #1\n"
+        "    stp  x8, xzr, [sp, #0x40]\n"
+        "    ret\n");
+extern void voxcord_defstr_repl(void);
+static void *g_defstr_tramp = NULL; // unused (full replacement)
+
 // True if an instruction is PC-relative (unsafe to relocate into a trampoline).
 static bool insn_is_pc_relative(uint32_t w) {
     if ((w & 0x1F000000) == 0x10000000) return true; // ADR / ADRP
@@ -969,6 +1044,40 @@ static void voxcord_native_init(void) {
                          "(rva=0x%llx)",
                          ph_target, (unsigned long long)ph_rva);
                 voxcord_log(buf);
+            }
+
+            // Phase 3b Step 1 (dynamic text): record the placeholder default-string address and
+            // override the shared outlined helper that stashes it, so our panels show per-tab
+            // Voxcord text. The helper is the BL target inside the placeholder render whose first
+            // instruction is `stp x8, x9, [sp, #0x30]` (0xa90327e8).
+            const char *np_env = getenv("VOXCORD_NOTPORTED_RVA");
+            if (np_env && np_env[0] != '\0') {
+                uint64_t np_rva = strtoull(np_env, NULL, 0);
+                if (np_rva != 0) {
+                    g_notported_addr = (uintptr_t)hdr + (uintptr_t)np_rva;
+                    const uint32_t *ins = (const uint32_t *)ph_target;
+                    void *helper = NULL;
+                    for (int i = 4; i < 400 && !helper; i++) {
+                        uint32_t w = ins[i];
+                        if ((w & 0xFC000000u) != 0x94000000u) continue; // not BL
+                        int32_t imm = (int32_t)((w & 0x03FFFFFFu) << 6) >> 6; // sign-extend imm26
+                        const uint32_t *tgt = ins + i + imm;
+                        if (tgt[0] == 0xa90327e8u) helper = (void *)tgt;
+                    }
+                    if (helper) {
+                        if (install_arm64_hook_generic(helper, (void *)voxcord_defstr_repl,
+                                                       &g_defstr_tramp)) {
+                            char buf[160];
+                            snprintf(buf, sizeof(buf),
+                                     "installed dynamic placeholder-text override; helper=%p "
+                                     "defaultstr=0x%lx",
+                                     helper, (unsigned long)g_notported_addr);
+                            voxcord_log(buf);
+                        }
+                    } else {
+                        voxcord_log("dynamic placeholder-text: outlined string helper not found");
+                    }
+                }
             }
         }
     }

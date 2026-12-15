@@ -847,13 +847,22 @@ fn apply_mana_theme_to_clone(
                         tracing::warn!("could not resolve page selector RVA");
                     }
                 }
-                // Phase 3b Step 1: Voxcord text for the native placeholder content page.
-                let patched_text = macos_native::patch_placeholder_text(&mut bytes);
-                if patched_text > 0 {
-                    tracing::info!(
-                        occurrences = patched_text,
-                        "patched native placeholder content text to Voxcord message"
-                    );
+                // Phase 3b Step 1: Voxcord text for the native placeholder content page, and
+                // the string's address so the dylib can swap in dynamic per-tab text.
+                match macos_native::patch_placeholder_text(&mut bytes) {
+                    Some(off) => {
+                        let _ = fs::write(
+                            paths.themed_clone_dir.join("notported_rva.txt"),
+                            format!("0x{off:x}"),
+                        );
+                        tracing::info!(
+                            notported_rva = %format!("0x{off:x}"),
+                            "patched native placeholder content text + recorded its address"
+                        );
+                    }
+                    None => {
+                        let _ = fs::remove_file(paths.themed_clone_dir.join("notported_rva.txt"));
+                    }
                 }
                 tracing::info!(
                     rva = %format!("0x{rva:x}"),
@@ -1100,6 +1109,14 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                     let trimmed = rva.trim();
                     if !trimmed.is_empty() {
                         cmd.env("VOXCORD_SELECTOR_RVA", trimmed);
+                    }
+                }
+                if let Ok(rva) =
+                    fs::read_to_string(paths.themed_clone_dir.join("notported_rva.txt"))
+                {
+                    let trimmed = rva.trim();
+                    if !trimmed.is_empty() {
+                        cmd.env("VOXCORD_NOTPORTED_RVA", trimmed);
                     }
                 }
             }
