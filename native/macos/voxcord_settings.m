@@ -128,6 +128,8 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 @property (nonatomic, strong) id clickMonitor;
 @property (nonatomic, assign) CGFloat sidebarRightEdge;
 @property (nonatomic, assign) BOOL shouldBeVisible;
+@property (nonatomic, assign) NSRect lastPanelFrame; // content-view coords (= container frame)
+@property (nonatomic, assign) NSRect lastModalFrame; // content-view coords (whole settings card)
 + (instancetype)shared;
 - (void)showTab:(int)tab;
 - (void)hidePanel;
@@ -177,42 +179,34 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
             return ev;
         }];
 
-        // Track sidebar clicks: if user clicks any non-Voxcord area of Discord (another Settings tab
-        // or the Settings close X button), hide the embedded panel cleanly.
+        // Hide the panel only when the user clearly leaves the Voxcord page: a click in the
+        // settings sidebar (left of the panel, inside the card) or on the dimmed backdrop
+        // (outside the card). A click anywhere in the content area — even in a thin gap next to
+        // the webview from an imperfect fit — keeps the panel open.
         _clickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *ev) {
             NSWindow *win = ev.window;
-            if (win && win.contentView) {
-                NSPoint pt = ev.locationInWindow;
-                CGFloat winW = win.contentView.bounds.size.width;
-                if (pt.x > 16.0 && pt.x < winW * 0.45) {
-                    CGFloat estRight = MAX(260.0, pt.x + 115.0);
-                    if (estRight < winW * 0.48) {
-                        weakSelf.sidebarRightEdge = estRight;
-                    }
-                }
-                // Hide only when the click clearly navigates away: outside our container AND
-                // to the left of it (the settings sidebar) or below/above the card. A click
-                // inside the panel keeps it open.
-                if (weakSelf.shouldBeVisible && weakSelf.containerView) {
-                    NSPoint inWin = [win.contentView convertPoint:pt fromView:nil];
-                    if (!NSPointInRect(inWin, weakSelf.containerView.frame)) {
-                        int64_t clickAt = now_ms();
-                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(70 * NSEC_PER_MSEC)),
-                                       dispatch_get_main_queue(), ^{
-                            if (g_last_voxcord_click_ms < clickAt - 10) {
-                                g_active_voxcord_tab = 0;
-                                [weakSelf hidePanel];
-                            }
-                        });
-                    }
+            if (win && win.contentView && weakSelf.shouldBeVisible && weakSelf.containerView) {
+                NSPoint inWin = [win.contentView convertPoint:ev.locationInWindow fromView:nil];
+                NSRect modal = weakSelf.lastModalFrame;
+                NSRect panel = weakSelf.lastPanelFrame;
+                BOOL insideModal = NSPointInRect(inWin, modal);
+                BOOL sidebarClick = insideModal && inWin.x < panel.origin.x - 4.0;
+                if (!insideModal || sidebarClick) {
+                    int64_t clickAt = now_ms();
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(70 * NSEC_PER_MSEC)),
+                                   dispatch_get_main_queue(), ^{
+                        if (g_last_voxcord_click_ms < clickAt - 10) {
+                            g_active_voxcord_tab = 0;
+                            [weakSelf hidePanel];
+                        }
+                    });
                 }
             }
             return ev;
         }];
 
         // Discord rebuilds its GPUI content view on resize / focus change, which orphans our
-        // overlay and makes it vanish. Re-assert (re-attach + refit + raise) on those events and
-        // on a short timer so the panel stays put.
+        // overlay and makes it vanish. Re-assert (re-attach + refit + raise) on those events.
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         for (NSNotificationName name in @[
                  NSWindowDidResizeNotification, NSWindowDidBecomeKeyNotification,
@@ -226,10 +220,14 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
                             [weakSelf reassert];
                         }];
         }
-        _resizeTimer = [NSTimer scheduledTimerWithTimeInterval:0.12 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        // Crucially add the timer to the COMMON run-loop modes so it keeps firing *during* a
+        // live window-resize drag (event-tracking mode), when notifications/default-mode timers
+        // are starved — that was why the panel vanished mid-resize.
+        _resizeTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer * _Nonnull timer) {
             (void)timer;
             [weakSelf reassert];
         }];
+        [[NSRunLoop currentRunLoop] addTimer:_resizeTimer forMode:NSRunLoopCommonModes];
     }
     return self;
 }
@@ -320,6 +318,8 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     CGFloat h = MAX(240.0, cardH);
 
     NSRect target = NSMakeRect(x, y, w, h);
+    self.lastPanelFrame = target;
+    self.lastModalFrame = NSMakeRect(cardLeft, yBottom, cardRight - cardLeft, cardH);
     if (!NSEqualRects(self.containerView.frame, target)) {
         self.containerView.frame = target;
     }
