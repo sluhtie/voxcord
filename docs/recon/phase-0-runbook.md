@@ -70,10 +70,12 @@ An APFS clone of `phoenix-<ver>/Discord.app` with an injected probe dylib (`LC_L
 5. **Test 2b (Persistent local certificate):** Sign with a self-created local signing certificate in the Login Keychain and verify whether login and DAVE Keychain persistence survive restarts and re-clones.
 
 ### Results to Record
-- [ ] Probe dylib executed inside the Phoenix process?
-- [ ] Login persistence behavior (ad-hoc vs. local certificate).
-- [ ] Voice / DAVE E2EE / macOS TCC permissions (microphone & screen recording).
-- [ ] Crash handler (`Discord Helper (Crash Handler)`) behavior.
+> **macOS ARM64 Results Recorded (Test 2a):** See [exp-0.2-results.md](exp-0.2-results.md) (December 15, 2026).
+
+- [x] Probe dylib executed inside the Phoenix process? **Yes** — 80-byte `LC_LOAD_DYLIB` inserted cleanly into 27.8 KB of Mach-O header padding; full GPUI/Metal UI booted cleanly (`fully loaded at 4825 ms`). Discovered self-`execve` (`DISCORD_DESKTOP_MALLOC_REEXEC`) and crash-handler subprocess re-exec gotchas.
+- [x] Login persistence behavior (ad-hoc vs. local certificate): Ad-hoc clone gracefully falls back to classic Login Keychain (`data_protection=false`, `service=com.discord.libdiscord.storage.integrated`), isolated from official Discord. Persistent local certificate recommended for cross-update Keychain ACL stability (interactive Test 2b pending).
+- [x] Voice / Krisp / TCC behavior: Voice engine initializes cleanly; **`krisp::host_check` explicitly requires Discord Developer ID `53Q6R32WPB`** and gracefully falls back to Standard Noise Suppression. *(Interactive Voice/DAVE E2EE & TCC prompt verification pending Test 2b.)*
+- [x] Crash handler & updater behavior: Crash handler spawns `Contents/MacOS/Discord` itself (`voxcord-loader` must skip helper invocations); updater cleanly disables itself (`install=standalone`, `updater on=false`).
 
 ---
 

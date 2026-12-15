@@ -39,14 +39,20 @@ On macOS, the signed `Discord.app` uses **Hardened Runtime** (Team `53Q6R32WPB`)
 - **Advantages:** No re-signing, no Keychain breakage, no DAVE E2EE issues, **Krisp noise suppression stays intact**, zero `exediff` conflicts, and high update resilience.
 - **Limitation:** Does not provide Layer 2 native hooks (Mana themes, native UI hooks).
 
-#### Path B: Isolated APFS Bundle Clone + `LC_LOAD_DYLIB` (Full Modding, Layers 0–3)
-- **Critical for `exediff`:** The original app at `~/Library/Application Support/discord/phoenix-<ver>/Discord.app` is **never modified in place**.
+#### Path B: Isolated APFS Bundle Clone + `LC_LOAD_DYLIB` (Full Modding, Layers 0–3 — Confirmed GO in `Exp 0.2`)
+- **Status:** Empirically validated on macOS Stable (`2.0.101321`) in [Exp 0.2](../recon/exp-0.2-results.md).
+- **Critical for `exediff`:** The original app at `~/Library/Application Support/discord/phoenix-<ver>/Discord.app` is **never modified in place**. Running from an external clone path also causes Phoenix to automatically set `install=standalone` and turn its self-updater off (`updater on=false`).
 - **Mechanism:**
-  1. `voxcord-installer` creates an instant copy-on-write APFS clone (`clonefile` — virtually 0 extra disk space!) at `~/Library/Application Support/Voxcord/runtime/phoenix-<ver>/Discord.app`.
-  2. An `LC_LOAD_DYLIB` load command pointing to `libvoxcord_loader.dylib` (bundle-relative `@executable_path/../Frameworks/...`) is inserted into the cloned Mach-O binary.
-  3. The clone is signed locally — either ad-hoc or (preferred for Keychain persistence across updates) with a local self-signed code-signing certificate (`Voxcord Local Signer`) created once in the user's Login Keychain.
+  1. `voxcord-installer` creates an instant copy-on-write APFS clone (`clonefile` / `cp -c -R` — < 0.5 s, virtually 0 extra disk space!) at `~/Library/Application Support/Voxcord/runtime/phoenix-<ver>/Discord.app`.
+  2. `Contents/embedded.provisionprofile` is removed from the clone, and an 80-byte `LC_LOAD_DYLIB` load command pointing to `@executable_path/../Frameworks/libvoxcord_loader.dylib` is inserted into the cloned Mach-O header's existing zero padding (~27.8 KB free before `__TEXT,__text` — zero section shifting required).
+  3. Only `libvoxcord_loader.dylib` and the outer `Discord.app` bundle are signed locally (no `--deep` required; nested CEF/Media/Helper bundles retain valid signatures). A persistent local certificate (`Voxcord Local Signer`) is preferred over ad-hoc (`-`) so classic Login Keychain ACLs survive Discord updates.
   4. `Voxcord.app` launches the patched clone and watches Discord's directory for new `phoenix-*` versions to clone automatically.
-- **Verified in `Exp 0.2`:** Whether login sessions, DAVE persistent keys, and Krisp (whose SDK loader explicitly checks app signature verification, as observed in `Exp 0.1`) remain functional under a persistent local certificate.
+- **Lifecycle Guards Required in `voxcord-loader` (discovered in `Exp 0.2`):**
+  - **Self-`execve` guard:** Phoenix re-executes itself once on startup with `MallocNanoZone=0` + `DISCORD_DESKTOP_MALLOC_REEXEC=1`; `voxcord-loader` must skip heavy initialization on the pre-reexec pass.
+  - **Helper subprocess guard:** Phoenix spawns `Contents/MacOS/Discord` itself as its crash-handler subprocess; `voxcord-loader` must inspect `argv` and return immediately for helper/crash-reporter processes.
+- **Keychain & Krisp Trade-Offs (verified in `Exp 0.2`):**
+  - Keychain gracefully falls back from Data Protection Keychain to classic Login Keychain (`service=com.discord.libdiscord.storage.integrated`), isolated from the official Discord install.
+  - `krisp::host_check` explicitly requires Discord's Developer ID (`53Q6R32WPB`), so Krisp cleanly falls back to **Standard Noise Suppression** under Path B (users who require Krisp can choose Path A).
 
 ### 2.3 Linux (x64 / ARM64) — `LD_PRELOAD` (Architecturally Planned)
 - Once a Linux Phoenix build ships: a wrapper script / `.desktop` override sets `LD_PRELOAD=/path/to/libvoxcord_loader.so`.
