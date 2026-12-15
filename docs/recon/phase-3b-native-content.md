@@ -246,6 +246,6 @@ The Plugins page now shows real per-plugin on/off (`●` enabled / `○` disable
   that page's sidebar row keeps Discord's own highlight (double highlight) — Discord's selection
   state stays on the real page. Cosmetic.
 - Hit-test calibration assumes the default window; a large font-scale change would need
-  re-calibration. Themes list is not yet clickable (apply still via dashboard / `themes apply`).
+  re-calibration. Themes list is clickable: clicking a theme POSTs `/api/themes/apply` (rebuilds the clone & restarts Discord into that theme); the active theme is marked `●`.
 - Real native switch widgets are intentionally **not** pursued (reconstructing dozens of GPUI
   builder calls per row from machine code — fragile, breaks on updates).

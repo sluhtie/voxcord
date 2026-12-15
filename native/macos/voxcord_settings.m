@@ -96,6 +96,17 @@ static const VoxPlugin g_plugins[] = {
 // flipped optimistically on a toggle click so the UI updates instantly).
 static bool g_plugin_enabled[VOX_PLUGIN_COUNT];
 
+// Built-in themes, in display order (must match the themes/ ids).
+static const VoxPlugin g_themes[] = {
+    {"voxcord-obsidian", "Voxcord Obsidian"},
+    {"catppuccin-mocha", "Catppuccin Mocha"},
+    {"dracula", "Dracula"},
+    {"nord", "Nord"},
+    {"rose-pine", "Rose Pine"},
+};
+#define VOX_THEME_COUNT ((int)(sizeof(g_themes) / sizeof(g_themes[0])))
+static int g_active_theme_idx = 0; // index into g_themes of the active theme
+
 // Content-area hit-test calibration for the Plugins page (content-view top-origin points).
 // The list is top-anchored, so these are stable across window heights. Verified live.
 #define VOX_PLUGINS_FIRST_Y 267.0
@@ -508,6 +519,57 @@ static void voxcord_sync_plugin_state(void) {
     }
 }
 
+// Refreshes g_active_theme_idx from config.toml (`active_theme = "<id>"`).
+static void voxcord_sync_active_theme(void) {
+    g_active_theme_idx = 0;
+    if (!g_config_path[0]) return;
+    FILE *f = fopen(g_config_path, "r");
+    if (!f) return;
+    static char cfg[16384];
+    size_t n = fread(cfg, 1, sizeof(cfg) - 1, f);
+    fclose(f);
+    cfg[n] = '\0';
+    char *p = strstr(cfg, "active_theme");
+    if (!p) return;
+    char *q = strchr(p, '"');
+    if (!q) return;
+    q++;
+    char *e = strchr(q, '"');
+    if (!e) return;
+    size_t len = (size_t)(e - q);
+    for (int i = 0; i < VOX_THEME_COUNT; i++) {
+        if (strlen(g_themes[i].id) == len && strncmp(g_themes[i].id, q, len) == 0) {
+            g_active_theme_idx = i;
+            return;
+        }
+    }
+}
+
+// Fire-and-forget POST to the Companion server to apply a theme (rebuilds the clone & restarts).
+static void voxcord_http_apply_theme(const char *id) {
+    if (!g_ui_token[0]) return;
+    @autoreleasepool {
+        NSString *urlStr = [NSString stringWithFormat:@"%s/api/themes/apply", g_ui_base_url];
+        NSURL *url = [NSURL URLWithString:urlStr];
+        if (!url) return;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+        req.HTTPMethod = @"POST";
+        [req setValue:[NSString stringWithUTF8String:g_ui_token]
+            forHTTPHeaderField:@"X-Voxcord-Token"];
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        NSString *body =
+            [NSString stringWithFormat:@"{\"id\":\"%s\",\"restart\":true}", id];
+        req.HTTPBody = [body dataUsingEncoding:NSUTF8StringEncoding];
+        [[[NSURLSession sharedSession] dataTaskWithRequest:req
+                                         completionHandler:^(NSData *d, NSURLResponse *r,
+                                                             NSError *e) {
+                                             (void)d;
+                                             (void)r;
+                                             (void)e;
+                                         }] resume];
+    }
+}
+
 // Fire-and-forget POST to the Companion server to toggle a plugin live (config + IPC apply).
 static void voxcord_http_toggle(const char *id, bool enabled) {
     if (!g_ui_token[0]) return;
@@ -546,14 +608,14 @@ static void voxcord_build_page_text(int tab) {
             }
             off += snprintf(g_vox_text + off, cap - off, "\nClick a plugin to toggle it.");
             break;
-        case 3: // Themes
+        case 3: // Themes — active theme marked
+            off += snprintf(g_vox_text + off, cap - off, "Themes\n\n");
+            for (int i = 0; i < VOX_THEME_COUNT && (size_t)off < cap; i++) {
+                const char *mark = (i == g_active_theme_idx) ? "●" : "○";
+                off += snprintf(g_vox_text + off, cap - off, "%s  %s\n", mark, g_themes[i].name);
+            }
             off += snprintf(g_vox_text + off, cap - off,
-                            "Themes\n\n"
-                            "Voxcord Obsidian\n"
-                            "Catppuccin Mocha\n"
-                            "Dracula\n"
-                            "Nord\n"
-                            "Rose Pine");
+                            "\nClick a theme to apply it (Discord restarts).");
             break;
         default: // Voxcord overview
             off += snprintf(g_vox_text + off, cap - off,
@@ -576,6 +638,7 @@ static void voxcord_row_clicked(void *self_ptr, void *a1, void *a2, void *a3, vo
     int tab = ctx ? ctx->tab_id : 1;
     g_last_voxcord_click_ms = now_ms();
     if (tab == 2) voxcord_sync_plugin_state(); // refresh on/off from config when opening Plugins
+    if (tab == 3) voxcord_sync_active_theme();  // refresh active theme when opening Themes
     voxcord_build_page_text(tab);
     g_active_voxcord_tab = tab;
 
@@ -593,20 +656,25 @@ static void voxcord_row_clicked(void *self_ptr, void *a1, void *a2, void *a3, vo
     dispatch_once(&once, ^{
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
                                               handler:^NSEvent *(NSEvent *ev) {
-                                                  // On the Plugins page, a click on a plugin row
-                                                  // toggles it in place (keeps the page open).
-                                                  if (g_active_voxcord_tab == 2 && ev.window &&
+                                                  // On the Plugins / Themes pages, a click on a
+                                                  // row acts on it (toggle plugin / apply theme)
+                                                  // and keeps the page open.
+                                                  int t = g_active_voxcord_tab;
+                                                  if ((t == 2 || t == 3) && ev.window &&
                                                       ev.window.contentView) {
                                                       NSView *cv = ev.window.contentView;
                                                       NSPoint p = [cv convertPoint:ev.locationInWindow
                                                                           fromView:nil];
                                                       CGFloat topY = cv.bounds.size.height - p.y;
-                                                      if (p.x > VOX_CONTENT_LEFT_X) {
-                                                          CGFloat rel = topY - VOX_PLUGINS_FIRST_Y;
-                                                          int idx = (int)((rel + VOX_PLUGINS_ROW_H / 2.0) /
-                                                                          VOX_PLUGINS_ROW_H);
-                                                          if (rel >= -VOX_PLUGINS_ROW_H / 2.0 &&
-                                                              idx >= 0 && idx < VOX_PLUGIN_COUNT) {
+                                                      int count = (t == 2) ? VOX_PLUGIN_COUNT
+                                                                           : VOX_THEME_COUNT;
+                                                      CGFloat rel = topY - VOX_PLUGINS_FIRST_Y;
+                                                      int idx = (int)((rel + VOX_PLUGINS_ROW_H / 2.0) /
+                                                                      VOX_PLUGINS_ROW_H);
+                                                      if (p.x > VOX_CONTENT_LEFT_X &&
+                                                          rel >= -VOX_PLUGINS_ROW_H / 2.0 && idx >= 0 &&
+                                                          idx < count) {
+                                                          if (t == 2) {
                                                               bool ns = !g_plugin_enabled[idx];
                                                               g_plugin_enabled[idx] = ns;
                                                               voxcord_http_toggle(g_plugins[idx].id, ns);
@@ -617,11 +685,21 @@ static void voxcord_row_clicked(void *self_ptr, void *a1, void *a2, void *a3, vo
                                                                        g_plugins[idx].id,
                                                                        ns ? "on" : "off", idx);
                                                               voxcord_log(b);
-                                                              dispatch_async(dispatch_get_main_queue(), ^{
-                                                                  voxcord_request_full_redraw();
-                                                              });
-                                                              return ev; // keep Plugins page open
+                                                          } else {
+                                                              g_active_theme_idx = idx;
+                                                              voxcord_http_apply_theme(g_themes[idx].id);
+                                                              voxcord_build_page_text(3);
+                                                              char b[128];
+                                                              snprintf(b, sizeof(b),
+                                                                       "applying theme %s (row %d) — "
+                                                                       "Discord will restart",
+                                                                       g_themes[idx].id, idx);
+                                                              voxcord_log(b);
                                                           }
+                                                          dispatch_async(dispatch_get_main_queue(), ^{
+                                                              voxcord_request_full_redraw();
+                                                          });
+                                                          return ev; // keep the page open
                                                       }
                                                   }
                                                   g_active_voxcord_tab = 0;
