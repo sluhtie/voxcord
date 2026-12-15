@@ -1046,6 +1046,11 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
         .as_ref()
         .map(|u| u.url())
         .unwrap_or_else(|| "http://127.0.0.1:18445".to_string());
+    let ui_token_env = ui_server
+        .as_ref()
+        .map(|u| u.ui_token.clone())
+        .unwrap_or_default();
+    let config_path_env = paths.config_file.to_string_lossy().to_string();
 
     // Boot succeeded cleanly — reset Safe Mode failure counter
     safe_guard.mark_healthy();
@@ -1087,6 +1092,8 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
             let mut cmd = Command::new(&exe);
             cmd.arg(format!("--proxy-server={proxy_url}"))
                 .env("VOXCORD_UI_URL", &ui_url_env)
+                .env("VOXCORD_UI_TOKEN", &ui_token_env)
+                .env("VOXCORD_CONFIG_PATH", &config_path_env)
                 .stdin(Stdio::null());
             if use_themed {
                 if let Ok(rva) = fs::read_to_string(paths.themed_clone_dir.join("settings_rva.txt"))

@@ -74,6 +74,34 @@ char g_vox_text[4096] = "Voxcord";
 volatile uint64_t g_vox_text_len = 7;
 volatile uintptr_t g_notported_addr = 0; // runtime address of Discord's placeholder default &str
 
+static char g_config_path[1024] = {0}; // VOXCORD_CONFIG_PATH (for reading plugin on/off state)
+static char g_ui_token[256] = {0};     // VOXCORD_UI_TOKEN   (for POSTing plugin toggles)
+
+// Built-in plugins, in display order. The row index on the Plugins page maps 1:1 to this table
+// (used for click-to-toggle hit-testing).
+typedef struct {
+    const char *id;
+    const char *name;
+} VoxPlugin;
+static const VoxPlugin g_plugins[] = {
+    {"dev.voxcord.message-logger", "MessageLogger"},
+    {"dev.voxcord.silent-typing", "SilentTyping"},
+    {"dev.voxcord.local-nicknames", "LocalNicknames"},
+    {"dev.voxcord.clean-links", "CleanLinks"},
+    {"dev.voxcord.no-reply-mention", "NoReplyMention"},
+};
+#define VOX_PLUGIN_COUNT ((int)(sizeof(g_plugins) / sizeof(g_plugins[0])))
+
+// Rendered source of truth for plugin on/off (synced from config when the Plugins page opens,
+// flipped optimistically on a toggle click so the UI updates instantly).
+static bool g_plugin_enabled[VOX_PLUGIN_COUNT];
+
+// Content-area hit-test calibration for the Plugins page (content-view top-origin points).
+// The list is top-anchored, so these are stable across window heights. Verified live.
+#define VOX_PLUGINS_FIRST_Y 267.0
+#define VOX_PLUGINS_ROW_H 20.0
+#define VOX_CONTENT_LEFT_X 505.0
+
 // Diagnostics: dump the real sidebar rows of the next build(s) to the log so we can find the
 // field Discord uses for its "selected" highlight. Bounded to a few dumps per launch.
 static volatile int g_diag_dump_pending = 1; // also dump the very first build (nothing active)
@@ -446,39 +474,97 @@ static void voxcord_drop_noop(void *self_ptr) {
     (void)self_ptr;
 }
 
-// Builds the dynamic native page text for a Voxcord tab into g_vox_text. (Live plugin/theme
-// state wiring comes next; for now the known built-ins are listed.)
+// Reads a plugin's on/off state from VOXCORD_CONFIG_PATH. Plugins default to ENABLED when there
+// is no explicit `enabled = false` in their `[plugins."<id>"]` section. Heuristic TOML scan
+// (no parser in the dylib); safe because the config is small and simple.
+static bool voxcord_plugin_enabled(const char *id) {
+    if (!g_config_path[0]) return true;
+    FILE *f = fopen(g_config_path, "r");
+    if (!f) return true;
+    static char cfg[16384];
+    size_t n = fread(cfg, 1, sizeof(cfg) - 1, f);
+    fclose(f);
+    cfg[n] = '\0';
+    char *p = strstr(cfg, id);
+    if (!p) return true;
+    char *next = strstr(p, "\n[");
+    size_t region = next ? (size_t)(next - p) : strlen(p);
+    char *en = NULL;
+    for (char *q = p; q + 7 <= p + region; q++) {
+        if (strncmp(q, "enabled", 7) == 0) {
+            en = q;
+            break;
+        }
+    }
+    if (!en) return true;
+    char *fv = strstr(en, "false");
+    return !(fv && (size_t)(fv - p) < region);
+}
+
+// Refreshes g_plugin_enabled[] from the config file.
+static void voxcord_sync_plugin_state(void) {
+    for (int i = 0; i < VOX_PLUGIN_COUNT; i++) {
+        g_plugin_enabled[i] = voxcord_plugin_enabled(g_plugins[i].id);
+    }
+}
+
+// Fire-and-forget POST to the Companion server to toggle a plugin live (config + IPC apply).
+static void voxcord_http_toggle(const char *id, bool enabled) {
+    if (!g_ui_token[0]) return;
+    @autoreleasepool {
+        NSString *urlStr = [NSString stringWithFormat:@"%s/api/plugins/toggle", g_ui_base_url];
+        NSURL *url = [NSURL URLWithString:urlStr];
+        if (!url) return;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+        req.HTTPMethod = @"POST";
+        [req setValue:[NSString stringWithUTF8String:g_ui_token]
+            forHTTPHeaderField:@"X-Voxcord-Token"];
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        NSString *body = [NSString stringWithFormat:@"{\"id\":\"%s\",\"enabled\":%s}", id,
+                                                    enabled ? "true" : "false"];
+        req.HTTPBody = [body dataUsingEncoding:NSUTF8StringEncoding];
+        [[[NSURLSession sharedSession] dataTaskWithRequest:req
+                                         completionHandler:^(NSData *d, NSURLResponse *r,
+                                                             NSError *e) {
+                                             (void)d;
+                                             (void)r;
+                                             (void)e;
+                                         }] resume];
+    }
+}
+
+// Builds the dynamic native page text for a Voxcord tab into g_vox_text, with live plugin state.
 static void voxcord_build_page_text(int tab) {
-    int n = 0;
+    size_t cap = sizeof(g_vox_text);
+    int off = 0;
     switch (tab) {
-        case 2: // Plugins
-            n = snprintf(g_vox_text, sizeof(g_vox_text),
-                         "Plugins\n\n"
-                         "MessageLogger\n"
-                         "SilentTyping\n"
-                         "LocalNicknames\n"
-                         "CleanLinks\n"
-                         "NoReplyMention");
+        case 2: // Plugins — live on/off per plugin (from g_plugin_enabled)
+            off += snprintf(g_vox_text + off, cap - off, "Plugins\n\n");
+            for (int i = 0; i < VOX_PLUGIN_COUNT && (size_t)off < cap; i++) {
+                const char *mark = g_plugin_enabled[i] ? "●" : "○";
+                off += snprintf(g_vox_text + off, cap - off, "%s  %s\n", mark, g_plugins[i].name);
+            }
+            off += snprintf(g_vox_text + off, cap - off, "\nClick a plugin to toggle it.");
             break;
         case 3: // Themes
-            n = snprintf(g_vox_text, sizeof(g_vox_text),
-                         "Themes\n\n"
-                         "Voxcord Obsidian\n"
-                         "Catppuccin Mocha\n"
-                         "Dracula\n"
-                         "Nord\n"
-                         "Rose Pine");
+            off += snprintf(g_vox_text + off, cap - off,
+                            "Themes\n\n"
+                            "Voxcord Obsidian\n"
+                            "Catppuccin Mocha\n"
+                            "Dracula\n"
+                            "Nord\n"
+                            "Rose Pine");
             break;
         default: // Voxcord overview
-            n = snprintf(g_vox_text, sizeof(g_vox_text),
-                         "Voxcord\n\n"
-                         "Native client mod for Discord Phoenix.\n"
-                         "Open Plugins or Themes in the sidebar.");
+            off += snprintf(g_vox_text + off, cap - off,
+                            "Voxcord\n\n"
+                            "Native client mod for Discord Phoenix.\n"
+                            "Open Plugins or Themes in the sidebar.");
             break;
     }
-    if (n < 0) n = 0;
-    if ((size_t)n >= sizeof(g_vox_text)) n = sizeof(g_vox_text) - 1;
-    g_vox_text_len = (uint64_t)n;
+    if (off < 0) off = 0;
+    if ((size_t)off >= cap) off = (int)cap - 1;
+    g_vox_text_len = (uint64_t)off;
 }
 
 // Phase 3b diagnostic: GPUI invokes this row's Box<dyn Fn> on click. We log the extra
@@ -489,6 +575,7 @@ static void voxcord_row_clicked(void *self_ptr, void *a1, void *a2, void *a3, vo
     VoxcordClickCtx *ctx = (VoxcordClickCtx *)self_ptr;
     int tab = ctx ? ctx->tab_id : 1;
     g_last_voxcord_click_ms = now_ms();
+    if (tab == 2) voxcord_sync_plugin_state(); // refresh on/off from config when opening Plugins
     voxcord_build_page_text(tab);
     g_active_voxcord_tab = tab;
 
@@ -506,6 +593,37 @@ static void voxcord_row_clicked(void *self_ptr, void *a1, void *a2, void *a3, vo
     dispatch_once(&once, ^{
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
                                               handler:^NSEvent *(NSEvent *ev) {
+                                                  // On the Plugins page, a click on a plugin row
+                                                  // toggles it in place (keeps the page open).
+                                                  if (g_active_voxcord_tab == 2 && ev.window &&
+                                                      ev.window.contentView) {
+                                                      NSView *cv = ev.window.contentView;
+                                                      NSPoint p = [cv convertPoint:ev.locationInWindow
+                                                                          fromView:nil];
+                                                      CGFloat topY = cv.bounds.size.height - p.y;
+                                                      if (p.x > VOX_CONTENT_LEFT_X) {
+                                                          CGFloat rel = topY - VOX_PLUGINS_FIRST_Y;
+                                                          int idx = (int)((rel + VOX_PLUGINS_ROW_H / 2.0) /
+                                                                          VOX_PLUGINS_ROW_H);
+                                                          if (rel >= -VOX_PLUGINS_ROW_H / 2.0 &&
+                                                              idx >= 0 && idx < VOX_PLUGIN_COUNT) {
+                                                              bool ns = !g_plugin_enabled[idx];
+                                                              g_plugin_enabled[idx] = ns;
+                                                              voxcord_http_toggle(g_plugins[idx].id, ns);
+                                                              voxcord_build_page_text(2);
+                                                              char b[128];
+                                                              snprintf(b, sizeof(b),
+                                                                       "toggled plugin %s -> %s (row %d)",
+                                                                       g_plugins[idx].id,
+                                                                       ns ? "on" : "off", idx);
+                                                              voxcord_log(b);
+                                                              dispatch_async(dispatch_get_main_queue(), ^{
+                                                                  voxcord_request_full_redraw();
+                                                              });
+                                                              return ev; // keep Plugins page open
+                                                          }
+                                                      }
+                                                  }
                                                   g_active_voxcord_tab = 0;
                                                   return ev;
                                               }];
@@ -1000,6 +1118,14 @@ static void voxcord_native_init(void) {
     const char *ui_url = getenv("VOXCORD_UI_URL");
     if (ui_url && ui_url[0] != '\0') {
         snprintf(g_ui_base_url, sizeof(g_ui_base_url), "%s", ui_url);
+    }
+    const char *cfg_path = getenv("VOXCORD_CONFIG_PATH");
+    if (cfg_path && cfg_path[0] != '\0') {
+        snprintf(g_config_path, sizeof(g_config_path), "%s", cfg_path);
+    }
+    const char *ui_token = getenv("VOXCORD_UI_TOKEN");
+    if (ui_token && ui_token[0] != '\0') {
+        snprintf(g_ui_token, sizeof(g_ui_token), "%s", ui_token);
     }
 
     uint64_t rva = 0x3381c4ULL;
