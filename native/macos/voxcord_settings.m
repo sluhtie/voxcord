@@ -83,6 +83,23 @@ static int64_t now_ms(void) {
     return (int64_t)tv.tv_sec * 1000LL + (int64_t)(tv.tv_usec / 1000);
 }
 
+// Median brightness of a downsampled RGBA column over [y0,y1] (step 2). Median (not average) is
+// robust to the minority of bright pixels from sidebar category text / the selected-row pill, which
+// otherwise drag a column's average across the threshold early and mis-place the content boundary.
+static int vox_col_median(const uint8_t *buf, int dw, int col, int y0, int y1) {
+    int v[200], k = 0;
+    for (int y = y0; y <= y1 && k < 200; y += 2) {
+        const uint8_t *p = &buf[((size_t)y * dw + col) * 4];
+        v[k++] = ((int)p[0] + p[1] + p[2]) / 3;
+    }
+    for (int i = 1; i < k; i++) {
+        int t = v[i], j = i - 1;
+        while (j >= 0 && v[j] > t) { v[j + 1] = v[j]; j--; }
+        v[j + 1] = t;
+    }
+    return k ? v[k / 2] : 0;
+}
+
 static void voxcord_log(const char *msg) {
     FILE *f = fopen("/tmp/voxcord-native.log", "a");
     if (!f) return;
@@ -133,6 +150,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 @property (nonatomic, assign) NSRect lastModalFrame; // content-view coords (whole settings card)
 @property (nonatomic, assign) BOOL detectedModalValid;
 @property (nonatomic, assign) NSRect detectedModalRect; // auto-detected card (content-view coords)
+@property (nonatomic, assign) CGFloat detectedContentLeft; // auto-detected sidebar/content boundary (x)
 @property (nonatomic, assign) int64_t lastDetectMs;
 @property (nonatomic, assign) BOOL loggedCaptureState;
 @property (nonatomic, assign) int modalGoneCount; // consecutive "no modal" detections (debounce)
@@ -448,6 +466,31 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
         if (l >= 0 && (l > bestL ? l - bestL : bestL - l) <= tol &&
                       (r > bestR ? r - bestR : bestR - r) <= tol) { cb = y; break; }
     }
+
+    // Detect the exact sidebar->content boundary (darker sidebar bg vs brighter content bg) within a
+    // tight clamp around the ~256pt estimate, via column-averaged brightness over the card's middle
+    // height. This lands the panel's LEFT edge on Discord's real divider at any window size; the
+    // clamp keeps our own (content-colored) panel from dragging the boundary away.
+    int contentLeftDs = -1;
+    if (ct >= 0 && cb > ct) {
+        int estDs = bestL + (int)((VOX_CARD_SIDEBAR_W * (double)dw / winW) + 0.5);
+        int clo = estDs - 11; if (clo < bestL + 4) clo = bestL + 4;
+        int chi = estDs + 11; if (chi > dw - 2) chi = dw - 2;
+        int sampTop = ct + (cb - ct) / 5, sampBot = cb - (cb - ct) / 5;
+        int sbCol = bestL + (estDs - bestL) / 2;        // clearly inside the sidebar
+        int ctCol = estDs + (dw - estDs) / 6;           // clearly inside the content
+        if (sbCol < 0) sbCol = 0; if (sbCol >= dw) sbCol = dw - 1;
+        if (ctCol < 0) ctCol = 0; if (ctCol >= dw) ctCol = dw - 1;
+        int sbMed = vox_col_median(buf, dw, sbCol, sampTop, sampBot);
+        int ctMed = vox_col_median(buf, dw, ctCol, sampTop, sampBot);
+        if (ctMed - sbMed >= 4) {                        // enough sidebar/content contrast to trust it
+            int bthr = (sbMed + ctMed) / 2;
+            for (int x = clo; x <= chi; x++) {
+                if (vox_col_median(buf, dw, x, sampTop, sampBot) >= bthr) { contentLeftDs = x; break; }
+            }
+        }
+    }
+
     free(buf);
     if (ct < 0 || cb < 0 || (cb - ct) < (dh * 25 / 100)) { self.detectedModalValid = NO; return 0; }
 
@@ -464,6 +507,11 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     CGFloat yBottom = winH - cardBotFromTop;
     CGFloat h = cardBotFromTop - cardTopFromTop;
     if ((cardRightP - cardLeftP) < 320.0 || h < 240.0) { self.detectedModalValid = NO; return 0; }
+
+    // Exact detected sidebar/content divider, else the fixed ~256pt estimate.
+    self.detectedContentLeft = (contentLeftDs >= 0)
+        ? (CGFloat)(contentLeftDs * sX)
+        : (cardLeftP + VOX_CARD_SIDEBAR_W);
 
     self.detectedModalRect = NSMakeRect(cardLeftP, yBottom, cardRightP - cardLeftP, h);
     self.detectedModalValid = YES;
@@ -537,11 +585,18 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
         cardH = winH - 2.0 * vMargin;
     }
 
-    // The panel fills the card's CONTENT area (right of Discord's fixed-width settings sidebar).
+    // The panel fills the card's CONTENT area (right of Discord's settings sidebar). Prefer the
+    // runtime-detected sidebar/content divider; fall back to the fixed ~256pt column.
     CGFloat cardW = cardRight - cardLeft;
-    CGFloat sidebarW = VOX_CARD_SIDEBAR_W;          // fixed, not proportional to the card
-    if (sidebarW > cardW * 0.42) sidebarW = cardW * 0.42; // safety only on very narrow cards
-    CGFloat leftX = cardLeft + sidebarW;
+    CGFloat leftX;
+    if (self.detectedModalValid && self.detectedContentLeft > cardLeft + 80.0 &&
+        self.detectedContentLeft < cardRight - 200.0) {
+        leftX = self.detectedContentLeft;
+    } else {
+        CGFloat sidebarW = VOX_CARD_SIDEBAR_W;          // fixed, not proportional to the card
+        if (sidebarW > cardW * 0.42) sidebarW = cardW * 0.42; // safety only on very narrow cards
+        leftX = cardLeft + sidebarW;
+    }
 
     CGFloat x = leftX;
     CGFloat y = yBottom;

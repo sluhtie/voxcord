@@ -291,8 +291,10 @@
     min-height: 40px;
   }
   body.embedded::-webkit-scrollbar-thumb:hover { background-color: var(--dc-scroll-hover); }
-  body.embedded::-webkit-scrollbar-track,
-  body.embedded::-webkit-scrollbar-corner { background-color: transparent; border: none; }
+  /* Track paints the content background (not transparent) so the gutter blends seamlessly instead
+     of revealing the host NSView's backing colour behind the transparent WebView. */
+  body.embedded::-webkit-scrollbar-track { background-color: var(--dc-bg); }
+  body.embedded::-webkit-scrollbar-corner { background-color: var(--dc-bg); border: none; }
 </style>
 <!-- Injected by the UI server: overrides the embedded panel's --dc-* palette with the active
      Voxcord theme's colors so the panel matches the themed Discord it sits inside. Empty when
