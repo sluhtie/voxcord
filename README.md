@@ -61,14 +61,18 @@ cargo run --bin voxcord -- doctor
 cargo run --bin voxcord -- config init
 cargo run --bin voxcord -- ca init
 
-# 4. Validate built-in Mana themes or import an existing Vencord/BetterDiscord .theme.css
-cargo run --bin voxcord -- themes validate themes/voxcord-obsidian.toml
+# 4. List, validate, or import Mana themes (Vencord/BetterDiscord .theme.css supported)
+cargo run --bin voxcord -- themes list
 cargo run --bin voxcord -- themes import path/to/your.theme.css -o imported.toml
 
 # 5. Start Voxcord (NoTrack + voxcord-state + QuickJS plugins + authenticated IPC + Companion UI) and launch Phoenix
 cargo run --bin voxcord -- run --ui
 
-# 6. Query live session metrics or toggle plugins while running
+# 6. (macOS opt-in) Apply a Mana theme to a safe isolated APFS clone (never modifies original Discord)
+cargo run --bin voxcord -- themes apply voxcord-obsidian
+cargo run --bin voxcord -- run --themed --ui
+
+# 7. Query live session metrics or toggle plugins while running
 cargo run --bin voxcord -- status
 cargo run --bin voxcord -- plugins disable dev.voxcord.silent-typing
 ```
@@ -81,8 +85,8 @@ cargo run --bin voxcord -- plugins disable dev.voxcord.silent-typing
 |---|---|---|---|
 | **0 · Core & Launcher** | [`voxcord-core`](crates/voxcord-core), [`voxcord-launcher`](crates/voxcord-launcher) | **Implemented** | Multi-channel Phoenix discovery (macOS & Windows), `config.toml` persistence, Safe Mode boot counter (`boot.lock`), authenticated local JSON-RPC IPC (`ipc.token`), per-machine CA setup, zero-patch `--proxy-server` launch |
 | **1 · Network & State** | [`voxcord-net`](crates/voxcord-net), [`voxcord-state`](crates/voxcord-state) | **Implemented** | Local TLS proxy (`127.0.0.1`), `NoTrack` (`/science`, `/metrics/v2`, Sentry, Cloudflare K2), `zstd-stream`/`zlib-stream` + JSON/ETF codecs, LRU/SQLite state mirror |
-| **2 · Theme Engine & Sigscan** | [`voxcord-theme`](crates/voxcord-theme), [`themes/`](themes), [`tools/sigscan`](tools/sigscan/macho_sigscan.py) | **Implemented (Parser & Importer)** | TOML theme schema v1, `0xRRGGBBAA` & HSLA compiler, Vencord/BetterDiscord `.theme.css` importer, sample themes (`voxcord-obsidian`, `catppuccin-mocha`), Mach-O ARM64 `sigscan` prototype |
-| **3 · Plugin Runtime, UI & Tests** | [`voxcord-js`](crates/voxcord-js), [`voxcord-ui`](crates/voxcord-ui), [`voxcord-mock-discord`](crates/voxcord-mock-discord), [`sdk/types`](sdk/types/index.d.ts), [`plugins/`](plugins) | **Implemented** | Sandboxed QuickJS worker (`32 MiB` heap, `25 ms` watchdog, circuit breaker, capability checks, `ctx.storage`, live toggle, `eval` disabled), Companion Settings Dashboard (`127.0.0.1`), 4 built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`, `CleanLinks`), offline E2E harness |
+| **2 · Theme Engine & Sigscan** | [`voxcord-theme`](crates/voxcord-theme), [`themes/`](themes), [`tools/sigscan`](tools/sigscan/macho_sigscan.py) | **Implemented** | TOML theme schema v1, `0xRRGGBBAA` & HSLA compiler, Vencord/BetterDiscord `.theme.css` importer, theme discovery & file watcher, safe exact-length Mana catalog applier for isolated macOS APFS clones (`themes apply` / `run --themed`), Mach-O ARM64 `sigscan` |
+| **3 · Plugin Runtime, UI & Tests** | [`voxcord-js`](crates/voxcord-js), [`voxcord-ui`](crates/voxcord-ui), [`voxcord-mock-discord`](crates/voxcord-mock-discord), [`sdk/types`](sdk/types/index.d.ts), [`plugins/`](plugins) | **Implemented** | Sandboxed QuickJS worker (`32 MiB` heap, `25 ms` watchdog, circuit breaker, capability checks, `ctx.storage`, live toggle, `eval` disabled), Companion Settings Dashboard (`127.0.0.1` with live stats, plugin toggles, theme selector & CSS saver), 5 built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`, `CleanLinks`, `NoReplyMention`), offline E2E harness |
 
 ---
 
@@ -122,7 +126,7 @@ Voxcord follows a **docs-first workflow** — architecture, threat modeling, and
 - [x] **Phase 1a — Core Rust Workspace & Plugin Runtime:** `voxcord-state` (LRU + SQLite), `voxcord-net` (TLS proxy, `NoTrack`, `zstd`/`zlib`, JSON/ETF), `voxcord-js` (sandboxed QuickJS worker, capabilities, 25 ms watchdog, circuit breaker, `ctx.storage`, live plugin toggle), `voxcord-launcher` CLI, `voxcord-mock-discord` E2E suite, 4 built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`, `CleanLinks`), cross-platform Rust CI (`macos-15`, `windows-latest`, `ubuntu-latest`) & `security-audit` workflow.
 - [x] **Phase 1b — Config Persistence, Safe Mode, Authenticated IPC & Companion UI:** `voxcord-core` (`config.toml`, `boot.lock` Safe Mode guard, per-session bearer-authenticated JSON-RPC IPC, `voxcord status`, live `plugins enable/disable`), and `voxcord-ui` (local-only authenticated Companion Settings Dashboard with live metrics, plugin toggles & CSS-to-TOML importer).
 - [x] **Phase 2a — Theme Engine & CSS Importer:** `voxcord-theme` (TOML schema v1, `#RGB`/`rgb()`/`hsl()` → packed `0xRRGGBBAA` compiler, Vencord/BetterDiscord `.theme.css` variable importer, sample themes under `themes/`).
-- [ ] **Phase 2b — Live Theme Application:** File-watcher live reload & macOS APFS-clone writable `__DATA` Mana palette application.
+- [x] **Phase 2b — Theme Application & Release Pipeline:** Verified against live Discord Phoenix (`phoenix-2.0.101321`), theme discovery & watcher, Companion Dashboard theme manager + CSS saver, zero-`unsafe` exact-length embedded Mana JSON catalog applier on isolated macOS APFS clones (`themes apply` + `run --themed`), `NoReplyMention` plugin (`http:intercept` body modification), and automated cross-platform Release workflow (`.github/workflows/release.yml`).
 - [ ] **Phase 3 — Native UI Integration:** Native settings tab inside Phoenix, context menu, chat bar, and badge slots.
 - [ ] **Phase 4 — Automation & Ecosystem:** Automated Ed25519 offset CI, cross-platform installer, and community registry.
 

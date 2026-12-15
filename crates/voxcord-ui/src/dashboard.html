@@ -56,12 +56,12 @@
   }
   .pill.warn { background: rgba(255,107,74,0.16); color: var(--ember); border-color: rgba(255,107,74,0.4); }
   main { max-width: 1060px; margin: 28px auto; padding: 0 24px 60px; display: grid; gap: 22px; }
-  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 14px; }
   .stat {
     background: var(--card); border: 1px solid var(--border); border-radius: 14px;
     padding: 16px 18px;
   }
-  .stat .label { font-size: 12px; color: var(--sub); text-transform: uppercase; letter-spacing: 0.06em; }
+  .stat .label { font-size: 11px; color: var(--sub); text-transform: uppercase; letter-spacing: 0.06em; }
   .stat .val { font-size: 26px; font-weight: 700; margin-top: 6px; }
   .stat .val.indigo { color: #818cf8; }
   .stat .val.ember { color: var(--ember); }
@@ -71,14 +71,15 @@
     padding: 20px 22px;
   }
   section h2 { margin: 0 0 14px; font-size: 16px; display: flex; align-items: center; justify-content: space-between; }
-  .plugin-list { display: grid; gap: 10px; }
-  .plugin {
+  .plugin-list, .theme-list { display: grid; gap: 10px; }
+  .plugin, .theme-card {
     display: flex; align-items: center; justify-content: space-between; gap: 16px;
     background: var(--obsidian); border: 1px solid var(--border); border-radius: 12px;
     padding: 14px 16px;
   }
-  .plugin-info h3 { margin: 0; font-size: 15px; }
-  .plugin-info p { margin: 4px 0 6px; font-size: 13px; color: var(--sub); }
+  .theme-card.active { border-color: var(--indigo); box-shadow: 0 0 0 1px rgba(99,102,241,0.35); }
+  .plugin-info h3, .theme-info h3 { margin: 0; font-size: 15px; }
+  .plugin-info p, .theme-info p { margin: 4px 0 6px; font-size: 13px; color: var(--sub); }
   .caps { display: flex; flex-wrap: wrap; gap: 6px; }
   .cap {
     font-size: 11px; padding: 2px 8px; border-radius: 6px;
@@ -99,11 +100,16 @@
     border: 1px solid var(--border); border-radius: 10px; padding: 12px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
   }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
   .btn {
     cursor: pointer; border: none; border-radius: 10px; padding: 9px 16px;
     background: linear-gradient(135deg, var(--indigo), #4f46e5); color: #fff;
-    font-weight: 600; font-size: 13px; margin-top: 10px;
+    font-weight: 600; font-size: 13px;
   }
+  .btn.secondary {
+    background: var(--obsidian); border: 1px solid var(--border); color: var(--text);
+  }
+  .btn:disabled { opacity: 0.5; cursor: default; }
   pre {
     background: var(--obsidian); border: 1px solid var(--border); border-radius: 10px;
     padding: 12px; overflow: auto; font-size: 12px; color: #c7d2fe; max-height: 260px;
@@ -126,6 +132,7 @@
 <main>
   <div class="stats">
     <div class="stat"><div class="label">NoTrack Blocked</div><div id="m-notrack" class="val emerald">—</div></div>
+    <div class="stat"><div class="label">HTTP Intercepted</div><div id="m-http" class="val indigo">—</div></div>
     <div class="stat"><div class="label">Gateway Events</div><div id="m-gw" class="val indigo">—</div></div>
     <div class="stat"><div class="label">Events Modified</div><div id="m-mod" class="val ember">—</div></div>
     <div class="stat"><div class="label">Cached Messages</div><div id="m-msgs" class="val">—</div></div>
@@ -137,10 +144,19 @@
   </section>
 
   <section>
+    <h2>Mana Themes <span class="muted" id="theme-count"></span></h2>
+    <p class="muted" style="margin-top:0">Select a theme below, then apply it to a safe macOS clone via <code>voxcord themes apply &lt;id&gt;</code> and launch with <code>voxcord run --themed --ui</code>.</p>
+    <div id="themes" class="theme-list"><div class="muted">Loading themes…</div></div>
+  </section>
+
+  <section>
     <h2>Vencord / BetterDiscord CSS → Mana TOML Importer</h2>
-    <p class="muted" style="margin-top:0">Paste any legacy <code>.theme.css</code> snippet below to preview its compiled Voxcord Mana TOML theme.</p>
+    <p class="muted" style="margin-top:0">Paste any legacy <code>.theme.css</code> snippet to preview or save it directly to your Voxcord themes folder.</p>
     <textarea id="css-input" placeholder="/* @name My Theme */&#10;:root {&#10;  --background-primary: #1e1e2e;&#10;  --background-secondary: #181825;&#10;  --text-normal: #cdd6f4;&#10;  --brand-experiment: #cba6f7;&#10;}"></textarea>
-    <button class="btn" id="import-btn">Convert to Mana TOML</button>
+    <div class="actions">
+      <button class="btn" id="import-btn">Preview TOML</button>
+      <button class="btn secondary" id="save-theme-btn">Import &amp; Save to Themes</button>
+    </div>
     <div id="import-summary" class="muted" style="margin-top:8px"></div>
     <pre id="toml-output" style="display:none"></pre>
   </section>
@@ -148,6 +164,14 @@
 
 <script>
 const TOKEN = "__VOXCORD_UI_TOKEN__";
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
 
 async function api(path, body) {
   const opts = { headers: { "X-Voxcord-Token": TOKEN } };
@@ -162,62 +186,100 @@ async function api(path, body) {
 
 async function refresh() {
   try {
-    const [status, plugins] = await Promise.all([api("/api/status"), api("/api/plugins")]);
+    const [status, plugins, themeData] = await Promise.all([
+      api("/api/status"),
+      api("/api/plugins"),
+      api("/api/themes")
+    ]);
+
     if (status.error) {
       document.getElementById("status-pill").textContent = "Session Offline";
       document.getElementById("status-pill").className = "pill warn";
       document.getElementById("subtitle").textContent = status.error;
-      return;
+    } else {
+      const pill = document.getElementById("status-pill");
+      pill.textContent = status.safe_mode ? "SAFE MODE" : "Layer 1 Active";
+      pill.className = status.safe_mode ? "pill warn" : "pill";
+      document.getElementById("subtitle").textContent = `v${status.version} · Proxy ${status.proxy}`;
+      document.getElementById("m-notrack").textContent = status.metrics.notrack_blocked;
+      document.getElementById("m-http").textContent = status.metrics.http_intercepted;
+      document.getElementById("m-gw").textContent = status.metrics.gateway_events_seen;
+      document.getElementById("m-mod").textContent = status.metrics.gateway_events_modified;
+      document.getElementById("m-msgs").textContent = status.state.messages;
     }
-    const pill = document.getElementById("status-pill");
-    pill.textContent = status.safe_mode ? "SAFE MODE" : "Layer 1 Active";
-    pill.className = status.safe_mode ? "pill warn" : "pill";
-    document.getElementById("subtitle").textContent = `v${status.version} · Proxy ${status.proxy}`;
-    document.getElementById("m-notrack").textContent = status.metrics.notrack_blocked;
-    document.getElementById("m-gw").textContent = status.metrics.gateway_events_seen;
-    document.getElementById("m-mod").textContent = status.metrics.gateway_events_modified;
-    document.getElementById("m-msgs").textContent = status.state.messages;
 
-    const container = document.getElementById("plugins");
-    document.getElementById("plugin-count").textContent = `${plugins.length} loaded`;
-    container.innerHTML = "";
-    for (const p of plugins) {
-      const row = document.createElement("div");
-      row.className = "plugin";
-      const caps = (p.capabilities || []).map(c => `<span class="cap">${c}</span>`).join("");
-      const badge = p.paused ? " · <strong style='color:var(--ember)'>PAUSED (circuit breaker)</strong>" : "";
-      row.innerHTML = `
-        <div class="plugin-info">
-          <h3>${p.name} <span class="muted">v${p.version} (${p.id})</span>${badge}</h3>
-          <div class="caps">${caps}</div>
-        </div>
-        <button class="toggle ${p.enabled ? "on" : ""}" aria-label="Toggle ${p.name}"></button>
-      `;
-      row.querySelector("button").addEventListener("click", async () => {
-        await api("/api/plugins/toggle", { id: p.id, enabled: !p.enabled });
-        refresh();
-      });
-      container.appendChild(row);
+    if (Array.isArray(plugins)) {
+      const container = document.getElementById("plugins");
+      document.getElementById("plugin-count").textContent = `${plugins.length} loaded`;
+      container.innerHTML = "";
+      for (const p of plugins) {
+        const row = document.createElement("div");
+        row.className = "plugin";
+        const caps = (p.capabilities || []).map(c => `<span class="cap">${escapeHtml(c)}</span>`).join("");
+        const badge = p.paused ? " · <strong style='color:var(--ember)'>PAUSED (circuit breaker)</strong>" : "";
+        const desc = p.description ? `<p>${escapeHtml(p.description)}</p>` : "";
+        row.innerHTML = `
+          <div class="plugin-info">
+            <h3>${escapeHtml(p.name)} <span class="muted">v${escapeHtml(p.version)} (${escapeHtml(p.id)})</span>${badge}</h3>
+            ${desc}
+            <div class="caps">${caps}</div>
+          </div>
+          <button class="toggle ${p.enabled ? "on" : ""}" aria-label="Toggle ${escapeHtml(p.name)}"></button>
+        `;
+        row.querySelector("button").addEventListener("click", async () => {
+          await api("/api/plugins/toggle", { id: p.id, enabled: !p.enabled });
+          refresh();
+        });
+        container.appendChild(row);
+      }
+    }
+
+    if (themeData && Array.isArray(themeData.themes)) {
+      const tContainer = document.getElementById("themes");
+      document.getElementById("theme-count").textContent = `${themeData.themes.length} available`;
+      tContainer.innerHTML = "";
+      for (const t of themeData.themes) {
+        const isActive = themeData.active_theme === t.id;
+        const card = document.createElement("div");
+        card.className = "theme-card" + (isActive ? " active" : "");
+        card.innerHTML = `
+          <div class="theme-info">
+            <h3>${escapeHtml(t.name)} <span class="muted">(${escapeHtml(t.id)} · base: ${escapeHtml(t.base)} · ${t.token_count} tokens)</span></h3>
+            <p>${escapeHtml(t.description || "Custom Mana theme")}</p>
+          </div>
+          <button class="btn ${isActive ? "" : "secondary"}">${isActive ? "Selected" : "Select"}</button>
+        `;
+        card.querySelector("button").addEventListener("click", async () => {
+          await api("/api/themes/select", { id: isActive ? "" : t.id });
+          refresh();
+        });
+        tContainer.appendChild(card);
+      }
     }
   } catch (e) {
     document.getElementById("subtitle").textContent = "Disconnected: " + e;
   }
 }
 
-document.getElementById("import-btn").addEventListener("click", async () => {
+async function runImport(save) {
   const css = document.getElementById("css-input").value;
-  const res = await api("/api/themes/import-css", { css });
+  const res = await api("/api/themes/import-css", { css, save });
   const pre = document.getElementById("toml-output");
   const sum = document.getElementById("import-summary");
   if (res.error) {
     sum.textContent = "Error: " + res.error;
     pre.style.display = "none";
   } else {
-    sum.textContent = `Mapped ${res.mapped_tokens} Mana tokens (${res.unmapped_count} unmapped CSS vars, ${res.skipped_rules} selector rules skipped).`;
+    const savedNote = res.saved_path ? ` Saved to ${res.saved_path}.` : "";
+    sum.textContent = `Mapped ${res.mapped_tokens} Mana tokens (${res.unmapped_count} unmapped CSS vars, ${res.skipped_rules} selector rules skipped).${savedNote}`;
     pre.textContent = res.toml;
     pre.style.display = "block";
+    if (save) refresh();
   }
-});
+}
+
+document.getElementById("import-btn").addEventListener("click", () => runImport(false));
+document.getElementById("save-theme-btn").addEventListener("click", () => runImport(true));
 
 refresh();
 setInterval(refresh, 3000);

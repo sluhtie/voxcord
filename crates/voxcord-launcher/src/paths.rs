@@ -16,6 +16,7 @@ pub struct VoxcordPaths {
     pub state_db: PathBuf,
     pub boot_lock: PathBuf,
     pub ipc_token: PathBuf,
+    pub themed_clone_dir: PathBuf,
 }
 
 impl VoxcordPaths {
@@ -43,6 +44,7 @@ impl VoxcordPaths {
             state_db: data_dir.join("state.sqlite"),
             boot_lock: data_dir.join("boot.lock"),
             ipc_token: data_dir.join("ipc.token"),
+            themed_clone_dir: data_dir.join("themed-phoenix"),
             data_dir,
         }
     }

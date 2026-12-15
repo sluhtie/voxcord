@@ -36,6 +36,7 @@ export interface InterceptedHttpRequest {
 export interface HttpAction {
   drop(): void;
   respond(status: number, body?: string, contentType?: string): void;
+  modifyBody(body: string | Record<string, unknown>): void;
 }
 
 export interface PluginContext {

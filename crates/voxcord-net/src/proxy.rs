@@ -279,7 +279,7 @@ async fn handle_https_request<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let req_body = read_http_body(&mut client, &headers, false).await?;
+    let mut req_body = read_http_body(&mut client, &headers, false).await?;
 
     // Stage 1: Always-on NoTrack blocker
     if let Some(synth) = check_notrack(&ctx.notrack, host, method, target) {
@@ -299,12 +299,24 @@ where
             headers: redact_headers(&header_map),
             body: String::from_utf8(req_body.clone()).ok(),
         };
-        if let HttpAction::Respond(synth) = ctx.interceptor.on_http_request(&sanitized) {
-            ctx.metrics.http_intercepted.fetch_add(1, Ordering::Relaxed);
-            write_synthetic_response(&mut client, &synth).await?;
-            return Ok(());
+        match ctx.interceptor.on_http_request(&sanitized) {
+            HttpAction::Pass => {}
+            HttpAction::ModifyBody(new_body) => {
+                ctx.metrics.http_intercepted.fetch_add(1, Ordering::Relaxed);
+                req_body = new_body;
+            }
+            HttpAction::Respond(synth) => {
+                ctx.metrics.http_intercepted.fetch_add(1, Ordering::Relaxed);
+                write_synthetic_response(&mut client, &synth).await?;
+                return Ok(());
+            }
         }
     }
+
+    let is_messages_fetch = method.eq_ignore_ascii_case("GET") && {
+        let stripped = strip_api_prefix(target.split('?').next().unwrap_or(target));
+        stripped.starts_with("/channels/") && stripped.ends_with("/messages")
+    };
 
     // Stage 3: Forward upstream
     let mut upstream = connect_upstream(host, port, &ctx).await?;
@@ -317,6 +329,11 @@ where
         }
         if lower == "host" {
             has_host = true;
+        }
+        if lower == "accept-encoding" && is_messages_fetch {
+            let negotiated = filter_accept_encoding(v);
+            wire_req.push_str(&format!("{k}: {negotiated}\r\n"));
+            continue;
         }
         wire_req.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -741,7 +758,7 @@ fn header_get<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str
 }
 
 fn parse_request_head(head: &[u8]) -> io::Result<(String, String, HeaderList)> {
-    let mut headers_arr = [httparse::EMPTY_HEADER; 64];
+    let mut headers_arr = [httparse::EMPTY_HEADER; 128];
     let mut req = httparse::Request::new(&mut headers_arr);
     req.parse(head)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -771,7 +788,7 @@ fn parse_response_head(head: &[u8]) -> io::Result<(String, u16, HeaderList)> {
         .next()
         .map(|s| String::from_utf8_lossy(s).into_owned())
         .unwrap_or_else(|| "HTTP/1.1 200 OK".to_string());
-    let mut headers_arr = [httparse::EMPTY_HEADER; 64];
+    let mut headers_arr = [httparse::EMPTY_HEADER; 128];
     let mut resp = httparse::Response::new(&mut headers_arr);
     resp.parse(head)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -844,14 +861,51 @@ async fn read_chunked_body<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<V
     Ok(out)
 }
 
+fn filter_accept_encoding(raw: &str) -> String {
+    let kept: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|item| {
+            let name = item.split(';').next().unwrap_or("").trim();
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "zstd" | "gzip" | "deflate" | "identity"
+            )
+        })
+        .collect();
+    if kept.is_empty() {
+        "zstd, gzip, deflate".to_string()
+    } else {
+        kept.join(", ")
+    }
+}
+
 fn maybe_decompress_http_body(headers: &[(String, String)], body: &[u8]) -> Vec<u8> {
-    if header_get(headers, "content-encoding").is_some_and(|v| v.eq_ignore_ascii_case("gzip")) {
-        use std::io::Read;
-        let mut dec = flate2::read::GzDecoder::new(body);
-        let mut out = Vec::new();
-        if dec.read_to_end(&mut out).is_ok() {
-            return out;
+    use std::io::Read;
+    let enc = header_get(headers, "content-encoding")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match enc.as_str() {
+        "gzip" => {
+            let mut dec = flate2::read::GzDecoder::new(body);
+            let mut out = Vec::new();
+            if dec.read_to_end(&mut out).is_ok() {
+                return out;
+            }
         }
+        "deflate" => {
+            let mut dec = flate2::read::ZlibDecoder::new(body);
+            let mut out = Vec::new();
+            if dec.read_to_end(&mut out).is_ok() {
+                return out;
+            }
+        }
+        "zstd" => {
+            if let Ok(out) = zstd::stream::decode_all(body) {
+                return out;
+            }
+        }
+        _ => {}
     }
     body.to_vec()
 }
@@ -888,4 +942,49 @@ async fn write_synthetic_response<S: AsyncWrite + Unpin>(
     stream.flush().await?;
     let _ = stream.shutdown().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn decompresses_gzip_deflate_and_zstd_http_bodies() {
+        let plain = br#"[{"id":"1","content":"hello"}]"#;
+
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(plain).unwrap();
+        let gz_bytes = gz.finish().unwrap();
+        assert_eq!(
+            maybe_decompress_http_body(&[("Content-Encoding".into(), "gzip".into())], &gz_bytes),
+            plain
+        );
+
+        let mut def = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        def.write_all(plain).unwrap();
+        let def_bytes = def.finish().unwrap();
+        assert_eq!(
+            maybe_decompress_http_body(
+                &[("content-encoding".into(), "deflate".into())],
+                &def_bytes
+            ),
+            plain
+        );
+
+        let zstd_bytes = zstd::stream::encode_all(&plain[..], 1).unwrap();
+        assert_eq!(
+            maybe_decompress_http_body(&[("Content-Encoding".into(), "zstd".into())], &zstd_bytes),
+            plain
+        );
+    }
+
+    #[test]
+    fn filters_brotli_from_accept_encoding_for_message_fetches() {
+        assert_eq!(
+            filter_accept_encoding("gzip, deflate, br, zstd"),
+            "gzip, deflate, zstd"
+        );
+        assert_eq!(filter_accept_encoding("br"), "zstd, gzip, deflate");
+    }
 }

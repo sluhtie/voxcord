@@ -20,7 +20,9 @@ use voxcord_core::{start_ipc_server, IpcClient, IpcHandler, SafeModeGuard, Voxco
 use voxcord_js::{discover_plugins, PluginRuntime, RuntimeConfig};
 use voxcord_net::{start_proxy, LocalCa, NoTrackConfig, ProxyConfig, ProxyMetrics};
 use voxcord_state::{StateConfig, StateMirror};
-use voxcord_theme::{import_css_theme, ThemeDocument};
+use voxcord_theme::{
+    discover_themes, import_css_theme, patch_mana_catalog_in_bytes, ThemeDocument,
+};
 use voxcord_ui::{start_ui_server, UiConfig};
 
 use crate::discovery::discover_phoenix;
@@ -99,6 +101,9 @@ enum Commands {
         /// Also start the local Companion Settings Dashboard on `127.0.0.1:18445`.
         #[arg(long)]
         ui: bool,
+        /// Launch the opt-in themed macOS APFS clone (created by `voxcord themes apply`).
+        #[arg(long)]
+        themed: bool,
         /// Override path to the Discord Phoenix executable.
         #[arg(long)]
         phoenix_bin: Option<PathBuf>,
@@ -136,6 +141,21 @@ enum PluginAction {
 
 #[derive(Subcommand)]
 enum ThemeAction {
+    /// List available Voxcord TOML themes from ./themes and your user themes directory.
+    List,
+    /// Select the active theme ID in `config.toml`.
+    Use { id: String },
+    /// Apply a Mana TOML theme to a safe isolated macOS APFS clone (never modifies original Discord).
+    Apply {
+        /// Theme ID or path to a `.toml` file (defaults to `active_theme` in `config.toml`).
+        theme: Option<String>,
+        /// Discord release channel: stable, ptb, or canary.
+        #[arg(long, default_value = "stable")]
+        channel: String,
+        /// Only patch the exact `meta.base` variant instead of all dark presets.
+        #[arg(long)]
+        single_variant: bool,
+    },
     /// Validate a Voxcord `.toml` theme file and report resolved Mana token count.
     Validate { file: PathBuf },
     /// Import a Vencord / BetterDiscord `.theme.css` file into a Voxcord `.toml` theme.
@@ -221,7 +241,7 @@ async fn main() -> Result<()> {
             action,
             plugins_dir,
         } => cmd_plugins(&paths, action, plugins_dir).await,
-        Commands::Themes { action } => cmd_themes(action),
+        Commands::Themes { action } => cmd_themes(&paths, action),
         Commands::Run {
             channel,
             port,
@@ -229,6 +249,7 @@ async fn main() -> Result<()> {
             no_launch,
             disable_notrack,
             ui,
+            themed,
             phoenix_bin,
         } => {
             cmd_run(
@@ -240,6 +261,7 @@ async fn main() -> Result<()> {
                     no_launch,
                     disable_notrack,
                     enable_ui: ui,
+                    themed,
                     phoenix_bin,
                 },
             )
@@ -257,6 +279,16 @@ fn resolve_plugins_dir(paths: &VoxcordPaths, explicit: Option<PathBuf>) -> PathB
         return cwd_plugins;
     }
     paths.plugins_dir.clone()
+}
+
+fn resolve_theme_dirs(paths: &VoxcordPaths) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let cwd_themes = PathBuf::from("themes");
+    if cwd_themes.is_dir() {
+        dirs.push(cwd_themes);
+    }
+    dirs.push(paths.themes_dir.clone());
+    dirs
 }
 
 fn cmd_doctor(paths: &VoxcordPaths, channel: &str, plugins_dir: Option<PathBuf>) -> Result<()> {
@@ -350,6 +382,8 @@ async fn cmd_ui(paths: &VoxcordPaths, port: u16) -> Result<()> {
         port,
         ipc_token_path: paths.ipc_token.clone(),
         config_path: paths.config_file.clone(),
+        themes_dirs: resolve_theme_dirs(paths),
+        user_themes_dir: paths.themes_dir.clone(),
     })
     .await
     .context("failed to start Voxcord Companion UI")?;
@@ -496,8 +530,78 @@ async fn cmd_plugins(
     Ok(())
 }
 
-fn cmd_themes(action: ThemeAction) -> Result<()> {
+fn cmd_themes(paths: &VoxcordPaths, action: ThemeAction) -> Result<()> {
     match action {
+        ThemeAction::List => {
+            let cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
+            let themes = discover_themes(&resolve_theme_dirs(paths));
+            if themes.is_empty() {
+                println!("No themes found.");
+                return Ok(());
+            }
+            for t in themes {
+                let marker = if cfg.active_theme.as_deref() == Some(t.id.as_str()) {
+                    "ACTIVE"
+                } else {
+                    "      "
+                };
+                println!(
+                    "[{marker}] {} ({}) v{} — base='{}', {} tokens ({})",
+                    t.name,
+                    t.id,
+                    t.version,
+                    t.base,
+                    t.token_count,
+                    t.path.display()
+                );
+            }
+        }
+        ThemeAction::Use { id } => {
+            let themes = discover_themes(&resolve_theme_dirs(paths));
+            let found = themes
+                .iter()
+                .find(|t| t.id == id)
+                .with_context(|| format!("theme '{id}' not found (run `voxcord themes list`)"))?;
+            let mut cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
+            cfg.active_theme = Some(found.id.clone());
+            cfg.save_atomic(&paths.config_file)?;
+            println!("Selected active theme '{}' ({})", found.name, found.id);
+        }
+        ThemeAction::Apply {
+            theme,
+            channel,
+            single_variant,
+        } => {
+            let mut cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
+            let target_spec = theme.or_else(|| cfg.active_theme.clone()).context(
+                "specify a theme ID or path, or select one with `voxcord themes use <id>`",
+            )?;
+
+            let theme_path = {
+                let direct = PathBuf::from(&target_spec);
+                if direct.is_file() {
+                    direct
+                } else {
+                    discover_themes(&resolve_theme_dirs(paths))
+                        .into_iter()
+                        .find(|t| t.id == target_spec)
+                        .map(|t| t.path)
+                        .with_context(|| {
+                            format!("theme '{target_spec}' not found (run `voxcord themes list`)")
+                        })?
+                }
+            };
+
+            let doc = ThemeDocument::load_from_file(&theme_path)
+                .with_context(|| format!("failed to parse theme {}", theme_path.display()))?;
+            let compiled = doc
+                .compile()
+                .with_context(|| format!("failed to compile theme {}", theme_path.display()))?;
+
+            apply_mana_theme_to_clone(paths, &channel, &compiled, !single_variant)?;
+            cfg.active_theme = Some(compiled.meta.id.clone());
+            cfg.save_atomic(&paths.config_file)?;
+        }
         ThemeAction::Validate { file } => {
             let doc = ThemeDocument::load_from_file(&file)
                 .with_context(|| format!("failed to parse theme {}", file.display()))?;
@@ -551,7 +655,99 @@ struct RunOptions {
     no_launch: bool,
     disable_notrack: bool,
     enable_ui: bool,
+    themed: bool,
     phoenix_bin: Option<PathBuf>,
+}
+
+#[cfg(target_os = "macos")]
+fn apply_mana_theme_to_clone(
+    paths: &VoxcordPaths,
+    channel: &str,
+    compiled: &voxcord_theme::CompiledTheme,
+    patch_all_dark: bool,
+) -> Result<()> {
+    let inst = discover_phoenix(channel)
+        .with_context(|| format!("could not find Discord Phoenix for channel '{channel}'"))?;
+    let src_app = inst
+        .executable
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .context("unexpected macOS Discord.app path layout")?;
+
+    fs::create_dir_all(&paths.themed_clone_dir)?;
+    let dst_app = paths.themed_clone_dir.join("Discord.app");
+    if dst_app.exists() {
+        fs::remove_dir_all(&dst_app).context("failed to clear previous themed clone")?;
+    }
+
+    // 1. APFS Copy-on-Write clone — original signed Discord.app is NEVER modified.
+    let cp_status = std::process::Command::new("/bin/cp")
+        .args(["-c", "-R"])
+        .arg(src_app)
+        .arg(&dst_app)
+        .status()
+        .context("failed to invoke cp -c -R for APFS clone")?;
+    if !cp_status.success() {
+        anyhow::bail!("APFS clone failed with exit status {cp_status}");
+    }
+
+    // 2. Remove embedded.provisionprofile inside the clone so local ad-hoc signing succeeds (Exp 0.2).
+    let prov = dst_app.join("Contents/embedded.provisionprofile");
+    if prov.exists() {
+        let _ = fs::remove_file(&prov);
+    }
+
+    // 3. Patch matching 9-byte #rrggbbaa entries inside the cloned binary's Mana JSON catalog.
+    let dst_bin = dst_app.join("Contents/MacOS/Discord");
+    let mut bytes = fs::read(&dst_bin)
+        .with_context(|| format!("failed to read cloned binary {}", dst_bin.display()))?;
+    let report = patch_mana_catalog_in_bytes(&mut bytes, compiled, patch_all_dark)
+        .context("failed to patch Mana catalog in cloned Phoenix binary")?;
+    fs::write(&dst_bin, &bytes)
+        .with_context(|| format!("failed to write patched binary {}", dst_bin.display()))?;
+
+    // 4. Local ad-hoc re-sign for Apple Silicon execution.
+    for target in [&dst_bin, &dst_app] {
+        let sign_status = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(target)
+            .status()
+            .context("failed to invoke codesign")?;
+        if !sign_status.success() {
+            anyhow::bail!(
+                "ad-hoc codesign failed for {} ({sign_status})",
+                target.display()
+            );
+        }
+    }
+
+    println!(
+        "[OK] Applied theme '{}' ({}) to isolated clone {}",
+        compiled.meta.name,
+        compiled.meta.id,
+        dst_app.display()
+    );
+    println!(
+        "     Patched {} Mana color slots across {:?} (original Discord untouched).",
+        report.tokens_patched, report.target_themes
+    );
+    println!("     Launch with: voxcord run --themed --ui");
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apply_mana_theme_to_clone(
+    _paths: &VoxcordPaths,
+    _channel: &str,
+    compiled: &voxcord_theme::CompiledTheme,
+    _patch_all_dark: bool,
+) -> Result<()> {
+    anyhow::bail!(
+        "Theme '{}' compiled cleanly ({} tokens), but isolated Mana catalog cloning is currently only enabled for macOS APFS clones. Original Discord binaries are never modified in place.",
+        compiled.meta.name,
+        compiled.resolved_tokens.len()
+    )
 }
 
 async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
@@ -562,6 +758,7 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
         no_launch,
         disable_notrack,
         enable_ui,
+        themed,
         phoenix_bin,
     } = opts;
     fs::create_dir_all(&paths.data_dir)?;
@@ -674,6 +871,8 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
             port: 18445,
             ipc_token_path: paths.ipc_token.clone(),
             config_path: paths.config_file.clone(),
+            themes_dirs: resolve_theme_dirs(paths),
+            user_themes_dir: paths.themes_dir.clone(),
         })
         .await
         .context("failed to start Companion UI dashboard")?;
@@ -692,6 +891,18 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
     } else {
         let exe = match phoenix_bin {
             Some(p) => p,
+            None if themed => {
+                let themed_bin = paths
+                    .themed_clone_dir
+                    .join("Discord.app/Contents/MacOS/Discord");
+                if !themed_bin.is_file() {
+                    anyhow::bail!(
+                        "No themed clone found at {}. Run `voxcord themes apply <theme-id>` first.",
+                        themed_bin.display()
+                    );
+                }
+                themed_bin
+            }
             None => {
                 discover_phoenix(&channel)
                     .with_context(|| {

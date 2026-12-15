@@ -6,6 +6,7 @@
 //!   embedded only in the loopback HTML document served at `/`.
 //! - Talks to the running Voxcord instance over `voxcord-core`'s authenticated IPC.
 
+use std::fs;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -18,7 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 use voxcord_core::{IpcClient, VoxcordConfig};
-use voxcord_theme::import_css_theme;
+use voxcord_theme::{discover_themes, import_css_theme};
 
 const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 
@@ -37,8 +38,12 @@ pub struct UiConfig {
     pub port: u16,
     /// Path to `ipc.token` of the running Voxcord session.
     pub ipc_token_path: PathBuf,
-    /// Path to persistent `config.toml` updated on plugin toggles.
+    /// Path to persistent `config.toml` updated on plugin & theme changes.
     pub config_path: PathBuf,
+    /// Directories scanned for available `.toml` themes (later entries override earlier ones).
+    pub themes_dirs: Vec<PathBuf>,
+    /// User-writable themes directory where imported themes are saved.
+    pub user_themes_dir: PathBuf,
 }
 
 /// Running handle to the local Companion UI server.
@@ -65,6 +70,8 @@ struct SharedUi {
     html: String,
     ipc_token_path: PathBuf,
     config_path: PathBuf,
+    themes_dirs: Vec<PathBuf>,
+    user_themes_dir: PathBuf,
 }
 
 /// Starts the Companion Settings Dashboard bound strictly to `127.0.0.1:<port>`.
@@ -88,6 +95,8 @@ pub async fn start_ui_server(config: UiConfig) -> Result<RunningUiServer, UiErro
         token: token.clone(),
         ipc_token_path: config.ipc_token_path,
         config_path: config.config_path,
+        themes_dirs: config.themes_dirs,
+        user_themes_dir: config.user_themes_dir,
     });
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -216,19 +225,82 @@ async fn handle_http(mut stream: TcpStream, shared: Arc<SharedUi>) -> io::Result
                 Err(e) => write_json(&mut stream, 503, &json!({ "error": e.to_string() })).await,
             }
         }
+        ("GET", "/api/themes") => {
+            let themes = discover_themes(&shared.themes_dirs);
+            let active = VoxcordConfig::load_or_default(&shared.config_path)
+                .ok()
+                .and_then(|c| c.active_theme);
+            write_json(
+                &mut stream,
+                200,
+                &json!({ "active_theme": active, "themes": themes }),
+            )
+            .await
+        }
+        ("POST", "/api/themes/select") => {
+            let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            match VoxcordConfig::load_or_default(&shared.config_path) {
+                Ok(mut cfg) => {
+                    cfg.active_theme = id.clone();
+                    match cfg.save_atomic(&shared.config_path) {
+                        Ok(()) => {
+                            write_json(&mut stream, 200, &json!({ "active_theme": id })).await
+                        }
+                        Err(e) => {
+                            write_json(&mut stream, 500, &json!({ "error": e.to_string() })).await
+                        }
+                    }
+                }
+                Err(e) => write_json(&mut stream, 500, &json!({ "error": e.to_string() })).await,
+            }
+        }
         ("POST", "/api/themes/import-css") => {
             let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let css = payload.get("css").and_then(Value::as_str).unwrap_or("");
+            let save = payload
+                .get("save")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let report = import_css_theme(css, "imported-theme");
             match report.theme.to_toml_string() {
                 Ok(toml) => {
+                    let mut saved_path: Option<String> = None;
+                    if save {
+                        let safe_id: String = report
+                            .theme
+                            .meta
+                            .id
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                            .collect();
+                        let filename = if safe_id.is_empty() {
+                            "imported-theme.toml".to_string()
+                        } else {
+                            format!("{safe_id}.toml")
+                        };
+                        if fs::create_dir_all(&shared.user_themes_dir).is_ok() {
+                            let dest = shared.user_themes_dir.join(filename);
+                            if fs::write(&dest, &toml).is_ok() {
+                                saved_path = Some(dest.display().to_string());
+                            }
+                        }
+                    }
                     write_json(
                         &mut stream,
                         200,
                         &json!({
+                            "id": report.theme.meta.id,
+                            "name": report.theme.meta.name,
                             "mapped_tokens": report.mapped_tokens,
                             "unmapped_count": report.unmapped_variables.len(),
                             "skipped_rules": report.skipped_rules,
+                            "saved_path": saved_path,
                             "toml": toml
                         }),
                     )
@@ -291,6 +363,8 @@ mod tests {
             port: 0,
             ipc_token_path: dir.join("ipc.token"),
             config_path: dir.join("config.toml"),
+            themes_dirs: vec![dir.join("themes")],
+            user_themes_dir: dir.join("themes"),
         })
         .await
         .unwrap();

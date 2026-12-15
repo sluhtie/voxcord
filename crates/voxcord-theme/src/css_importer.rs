@@ -18,36 +18,79 @@ pub struct CssImportReport {
     pub skipped_rules: usize,
 }
 
-/// Canonical mapping from legacy Electron/Vencord/BD CSS variables to Phoenix Mana tokens.
+/// Canonical mapping from legacy Electron/Vencord/BD CSS variables to verified Phoenix Mana tokens.
 const CSS_TO_MANA_MAP: &[(&str, &[&str])] = &[
     (
         "--background-primary",
-        &["background-base-low", "bg-base-primary"],
+        &[
+            "background-base-low",
+            "chat-background",
+            "chat-background-default",
+        ],
     ),
     ("--bg-overlay-2", &["background-base-low"]),
     (
         "--background-secondary",
-        &["background-base-lower", "bg-base-secondary"],
+        &["background-base-lower", "background-surface-high"],
     ),
-    ("--background-secondary-alt", &["background-base-lower"]),
     (
-        "--background-tertiary",
-        &["background-base-lowest", "bg-base-tertiary"],
+        "--background-secondary-alt",
+        &["background-base-lower", "background-surface-higher"],
     ),
+    ("--background-tertiary", &["background-base-lowest"]),
+    ("--background-floating", &["background-surface-highest"]),
     ("--background-accent", &["background-accent"]),
-    ("--background-modifier-hover", &["background-mod-subtle"]),
-    ("--background-modifier-active", &["background-mod-normal"]),
-    ("--background-modifier-selected", &["background-mod-strong"]),
-    ("--text-normal", &["text-default", "text-primary"]),
-    ("--text-muted", &["text-muted"]),
-    ("--header-primary", &["header-primary"]),
-    ("--header-secondary", &["header-secondary"]),
-    ("--interactive-normal", &["interactive-normal"]),
-    ("--interactive-hover", &["interactive-hover"]),
-    ("--interactive-active", &["interactive-active"]),
-    ("--interactive-muted", &["interactive-muted"]),
-    ("--brand-experiment", &["background-brand"]),
-    ("--brand-500", &["background-brand"]),
+    (
+        "--background-modifier-hover",
+        &["background-mod-subtle", "interactive-background-hover"],
+    ),
+    (
+        "--background-modifier-active",
+        &["background-mod-normal", "interactive-background-active"],
+    ),
+    (
+        "--background-modifier-selected",
+        &["background-mod-strong", "interactive-background-selected"],
+    ),
+    ("--text-normal", &["text-default", "icon-default"]),
+    (
+        "--text-muted",
+        &[
+            "text-muted",
+            "icon-muted",
+            "channels-default",
+            "channel-icon",
+        ],
+    ),
+    ("--header-primary", &["text-strong"]),
+    ("--header-secondary", &["text-subtle"]),
+    (
+        "--interactive-normal",
+        &["interactive-text-default", "interactive-icon-default"],
+    ),
+    (
+        "--interactive-hover",
+        &["interactive-text-hover", "interactive-icon-hover"],
+    ),
+    (
+        "--interactive-active",
+        &["interactive-text-active", "interactive-icon-active"],
+    ),
+    ("--interactive-muted", &["icon-muted"]),
+    (
+        "--brand-experiment",
+        &[
+            "background-brand",
+            "control-primary-background-default",
+            "interactive-accent-background-hover",
+            "interactive-accent-background-selected",
+            "text-brand",
+        ],
+    ),
+    (
+        "--brand-500",
+        &["background-brand", "control-primary-background-default"],
+    ),
     ("--status-positive", &["background-feedback-positive"]),
     ("--status-warning", &["background-feedback-warning"]),
     ("--status-danger", &["background-feedback-critical"]),

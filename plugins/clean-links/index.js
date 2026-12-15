@@ -41,7 +41,7 @@ export default definePlugin({
   },
 
   start(ctx) {
-    ctx.gateway.intercept("MESSAGE_CREATE", (evt, action) => {
+    function stripLinks(evt, action) {
       if (!ctx.settings.get("enabled") || !evt || typeof evt.content !== "string") {
         return;
       }
@@ -57,7 +57,10 @@ export default definePlugin({
       if (changed) {
         action.modify({ ...evt, content: cleaned });
       }
-    });
+    }
+
+    ctx.gateway.intercept("MESSAGE_CREATE", stripLinks);
+    ctx.gateway.intercept("MESSAGE_UPDATE", stripLinks);
 
     ctx.logger.info("CleanLinks active");
   },

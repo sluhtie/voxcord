@@ -35,6 +35,8 @@ pub struct InterceptedHttpRequest {
 pub enum HttpAction {
     /// Forward the request upstream to Discord unchanged.
     Pass,
+    /// Forward the request upstream with a modified request body.
+    ModifyBody(Vec<u8>),
     /// Short-circuit the request locally with a synthetic HTTP response.
     Respond(SyntheticResponse),
 }

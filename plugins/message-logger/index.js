@@ -34,6 +34,11 @@ export default definePlugin({
       });
     });
 
+    ctx.gateway.intercept("MESSAGE_DELETE_BULK", (evt, action) => {
+      if (!evt || !Array.isArray(evt.ids) || evt.ids.length === 0) return;
+      action.drop();
+    });
+
     ctx.logger.info("MessageLogger active");
   },
 });

@@ -64,6 +64,7 @@ pub struct PluginStatus {
     pub id: String,
     pub name: String,
     pub version: String,
+    pub description: String,
     pub enabled: bool,
     pub paused: bool,
     pub fault_count: usize,
@@ -137,6 +138,7 @@ struct LoadedPluginMeta {
     id: String,
     name: String,
     version: String,
+    description: String,
     capabilities: Vec<Capability>,
     subscribed_gateway_events: HashSet<String>,
     has_http_hooks: bool,
@@ -338,7 +340,10 @@ const HARNESS_JS: &str = r#"
     };
 
     function matchRoute(pattern, actualPath) {
-        const clean = actualPath.split("?")[0];
+        let clean = actualPath.split("?")[0];
+        if (!pattern.startsWith("/api")) {
+            clean = clean.replace(/^\/api(?:\/v\d+)?(?=\/)/, "");
+        }
         const pSegs = pattern.split("/").filter(Boolean);
         const aSegs = clean.split("/").filter(Boolean);
         if (pSegs.length !== aSegs.length) return false;
@@ -518,6 +523,14 @@ const HARNESS_JS: &str = r#"
                         contentType: "text/plain",
                     };
                 },
+                modifyBody(newBody) {
+                    const serialized = typeof newBody === "string" ? newBody : JSON.stringify(newBody);
+                    req.body = serialized;
+                    outcome = {
+                        kind: "modifyBody",
+                        body: serialized,
+                    };
+                },
             };
 
             hook.handler(req, action);
@@ -582,6 +595,7 @@ fn run_worker(
                         id: p.id.clone(),
                         name: p.name.clone(),
                         version: p.version.clone(),
+                        description: p.description.clone(),
                         enabled: p.enabled,
                         paused: p.paused,
                         fault_count: p.faults.len(),
@@ -629,6 +643,7 @@ fn run_worker(
                             id: pkg.manifest.id.clone(),
                             name: pkg.manifest.name.clone(),
                             version: pkg.manifest.version.clone(),
+                            description: pkg.manifest.description.clone(),
                             capabilities: caps,
                             subscribed_gateway_events: events,
                             has_http_hooks,
@@ -947,26 +962,29 @@ fn dispatch_http_to_plugins(
     {
         return HttpAction::Pass;
     }
-    let req_json = json!({
-        "method": req.method,
-        "host": req.host,
-        "path": req.path,
-        "headers": req.headers,
-        "body": req.body,
-    })
-    .to_string();
+    let mut current_body = req.body.clone();
+    let mut body_modified = false;
 
     for plugin in plugins.iter_mut() {
         if !plugin.enabled || plugin.paused || !plugin.has_http_hooks {
             continue;
         }
+        let req_json = json!({
+            "method": req.method,
+            "host": req.host,
+            "path": req.path,
+            "headers": req.headers,
+            "body": current_body,
+        })
+        .to_string();
+
         watchdog.arm(budget);
         let call_res = ctx.with(|js| -> Result<String, String> {
             let func: Function = js
                 .globals()
                 .get("__voxcord_dispatch_http")
                 .map_err(|e| e.to_string())?;
-            func.call::<_, String>((plugin.id.clone(), req_json.clone()))
+            func.call::<_, String>((plugin.id.clone(), req_json))
                 .map_err(|e| format_js_error(&js, e))
         });
         let timed_out = watchdog.is_expired();
@@ -975,25 +993,34 @@ fn dispatch_http_to_plugins(
         match call_res {
             Ok(outcome_str) => {
                 if let Ok(outcome) = serde_json::from_str::<Value>(&outcome_str) {
-                    if outcome.get("kind").and_then(Value::as_str) == Some("respond") {
-                        let status =
-                            outcome.get("status").and_then(Value::as_u64).unwrap_or(204) as u16;
-                        let body = outcome
-                            .get("body")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .as_bytes()
-                            .to_vec();
-                        let content_type = match outcome.get("contentType").and_then(Value::as_str)
-                        {
-                            Some("text/plain") => "text/plain",
-                            _ => "application/json",
-                        };
-                        return HttpAction::Respond(SyntheticResponse {
-                            status,
-                            content_type,
-                            body,
-                        });
+                    match outcome.get("kind").and_then(Value::as_str) {
+                        Some("respond") => {
+                            let status =
+                                outcome.get("status").and_then(Value::as_u64).unwrap_or(204) as u16;
+                            let body = outcome
+                                .get("body")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .as_bytes()
+                                .to_vec();
+                            let content_type =
+                                match outcome.get("contentType").and_then(Value::as_str) {
+                                    Some("text/plain") => "text/plain",
+                                    _ => "application/json",
+                                };
+                            return HttpAction::Respond(SyntheticResponse {
+                                status,
+                                content_type,
+                                body,
+                            });
+                        }
+                        Some("modifyBody") => {
+                            if let Some(new_body) = outcome.get("body").and_then(Value::as_str) {
+                                current_body = Some(new_body.to_string());
+                                body_modified = true;
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1009,7 +1036,12 @@ fn dispatch_http_to_plugins(
             }
         }
     }
-    HttpAction::Pass
+
+    if body_modified {
+        HttpAction::ModifyBody(current_body.unwrap_or_default().into_bytes())
+    } else {
+        HttpAction::Pass
+    }
 }
 
 fn format_js_error(js: &Ctx<'_>, err: rquickjs::Error) -> String {
@@ -1230,6 +1262,48 @@ mod tests {
             GatewayAction::Modify(d) => assert_eq!(d["seen_count"], 2),
             other => panic!("expected Modify, got {other:?}"),
         }
+        rt.shutdown();
+    }
+
+    #[test]
+    fn http_modify_body_rewrites_reply_mentions() {
+        let state = StateMirror::default();
+        let rt = PluginRuntime::spawn(state, RuntimeConfig::default()).unwrap();
+
+        let pkg = PluginPackage::from_source(
+            make_manifest("dev.voxcord.no-reply-mention", &[Capability::HttpIntercept]),
+            include_str!("../../../plugins/no-reply-mention/index.js"),
+        )
+        .unwrap();
+        rt.load_plugin(pkg, HashMap::new()).unwrap();
+
+        let req = InterceptedHttpRequest {
+            method: "POST".into(),
+            host: "discord.com".into(),
+            path: "/api/v9/channels/12345/messages".into(),
+            headers: HashMap::new(),
+            body: Some(
+                json!({
+                    "content": "hello",
+                    "message_reference": { "message_id": "999" }
+                })
+                .to_string(),
+            ),
+        };
+        match rt.on_http_request(&req) {
+            HttpAction::ModifyBody(bytes) => {
+                let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(parsed["allowed_mentions"]["replied_user"], false);
+            }
+            other => panic!("expected ModifyBody, got {other:?}"),
+        }
+
+        // Non-reply message passes through unchanged
+        let plain_req = InterceptedHttpRequest {
+            body: Some(json!({ "content": "plain" }).to_string()),
+            ..req
+        };
+        assert!(matches!(rt.on_http_request(&plain_req), HttpAction::Pass));
         rt.shutdown();
     }
 }
