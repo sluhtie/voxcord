@@ -154,6 +154,19 @@ Click-handler ABI confirmed live: our row's `Box<dyn Fn>` is invoked with real p
 its own (then the native placeholder appears), or do we additionally need to drive a redraw via
 the `cx` we now hold?
 
+**Live result (2026-12-15, pid 2243): ✅ SUCCESS.**
+- Discord's own settings categories all load and render normally (override is inert when no
+  Voxcord tab is active).
+- Clicking a Voxcord category re-renders the content area on its own and Discord natively draws
+  the placeholder page ("Page not available yet"); log shows
+  `placeholder settings-content render hook fired`.
+- ⇒ No explicit redraw needed. Our click deterministically routes Discord's native content
+  render to a function we hook. Milestone A's core mechanism is proven.
+
+**Next:** replace the placeholder's body with Voxcord content (text first, then native rows),
+restore flag clearing when the user navigates to a real category, and re-enable the webview only
+as a fallback when the native hook is unavailable.
+
 ## Risks / honesty
 
 - `kit.rs` builders are deep GPUI call-chains (not a flat struct like `SidebarListEntry`);
