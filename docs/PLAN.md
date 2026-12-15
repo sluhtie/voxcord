@@ -42,6 +42,7 @@ This master plan is the central coordination document. Detailed engineering spec
 | | [specs/security-and-testing.md](specs/security-and-testing.md) | Threat model, token/PII redaction, Ed25519 verification, `voxcord-mock-discord` harness |
 | **Recon & Tests** | [recon/phoenix-2.0.101321.md](recon/phoenix-2.0.101321.md) | Complete technical recon report for macOS build `2.0.101321` |
 | | [recon/phase-0-runbook.md](recon/phase-0-runbook.md) | Step-by-step experimental runbook & go/no-go criteria for `Exp 0.1`–`Exp 0.5` |
+| | [recon/exp-0.1-results.md](recon/exp-0.1-results.md) | Empirical results for `Exp 0.1` (macOS ARM64): `--proxy-server` GO, `LIBDISCORD_*` NO-GO |
 
 ---
 
@@ -54,7 +55,7 @@ Full details are documented in [recon/phoenix-2.0.101321.md](recon/phoenix-2.0.1
 - **Networking & Storage:** Strings show `reqwest`, `tokio-tungstenite`, `rustls` + `rustls-platform-verifier`, `zstd`, `zune-inflate`, `crates/proto`, `rusqlite`, `rusty-leveldb`, and `sentry`/`errmon`.
 - **macOS Code Signing:** Hardened Runtime, Developer ID (`53Q6R32WPB`), no `dyld`/library-validation entitlements, and restricted `keychain-access-groups` (covering login tokens and DAVE E2EE persistent keys). `DYLD_INSERT_LIBRARIES` is blocked; ad-hoc re-signing breaks existing Keychain access.
 - **Strong Reverse-Engineering Anchors:** ~5,500 first-party `.rs` source paths (`ld_desktop_src/misc/incubator/libdiscord/...`), Rust type names (`gpui::view::ViewElement<...>`), and Mana token strings remain intact in the binary.
-- **Environment Variables (untested in Stable):** `LIBDISCORD_API_BASE`, `LIBDISCORD_GATEWAY_URL`, `LIBDISCORD_WEB_ORIGIN`, `LIBDISCORD_ENV`, `DISCORD_DESKTOP_CDP_SOCKET`, `DISCORD_HOOK_DIR`, `DISCORD_USER_DATA_DIR`.
+- **Proxy & Diagnostic Knobs (verified in `Exp 0.1`):** `LIBDISCORD_API_BASE` / `LIBDISCORD_GATEWAY_URL` are gated behind `libdiscord-dev` in Stable (exit code `78`), and `HTTPS_PROXY` env vars are ignored — **however**, `--proxy-server=http://127.0.0.1:<port>` is natively honored for both REST and Gateway traffic with no certificate pinning (`rustls-platform-verifier`). `DISCORD_DESKTOP_MULTI_INSTANCE=1`, `LIBDISCORD_DATA_DIR`, and `DISCORD_DESKTOP_LOG` also work in Stable.
 
 ---
 
@@ -108,7 +109,7 @@ flowchart TD
 
 1. **Parallel Start on macOS & Windows:**
    - **Windows (x64):** DLL proxying (`version.dll` / `dbghelp.dll`) leaves the original Phoenix `.exe` completely unmodified — zero `exediff` updater conflicts, straightforward injection, largest user base.
-   - **macOS (ARM64):** Directly testable on the primary development machine. Two paths will be evaluated in Phase 0: (A) minimal-invasive proxy launcher using `LIBDISCORD_*` without re-signing for Layers 1+3, and (B) isolated APFS bundle clone + `LC_LOAD_DYLIB` for full Layer 2 hooks (keeping the original bundle intact for `exediff`).
+   - **macOS (ARM64):** Directly testable on the primary development machine. Two paths: (A) **confirmed zero-patch proxy launcher** using `--proxy-server=http://127.0.0.1:<port>` + per-user OS-trusted local CA for Layers 1+3 (preserves Discord's signature, Keychain, DAVE, and Krisp), and (B) isolated APFS bundle clone + `LC_LOAD_DYLIB` evaluated in `Exp 0.2` for full Layer 2 native hooks (keeping the original bundle intact for `exediff`).
 2. **Dedicated State Mirror (`voxcord-state`):** Because Phoenix has no inspectable JS Flux stores, `voxcord-state` mirrors key entities (messages, users, channels, guilds) from traffic into a bounded in-memory LRU + optional SQLite store.
 3. **Security & Trust (GPL-3.0):**
    - Remote `offsets.json` files are **Ed25519-signed** and locally verified against byte patterns before patching (preventing RCE via compromised offset servers).

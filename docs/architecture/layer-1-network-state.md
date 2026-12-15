@@ -9,15 +9,17 @@
 
 Layer 1 exposes a uniform internal interface (`NetInterceptor`) so plugins and `voxcord-state` work identically regardless of how traffic is captured:
 
-### Mode A: Local Proxy via `LIBDISCORD_*` (Preferred)
-- **Activation:** Launch Phoenix with `LIBDISCORD_API_BASE=http(s)://127.0.0.1:<port>/api` and `LIBDISCORD_GATEWAY_URL=ws(s)://127.0.0.1:<port>/gateway`.
-- **Advantages:** Identical across platforms, zero native hooks required, works even under strict macOS code signing.
-- **TLS & Pinning Strategy (verified in `Exp 0.1`):**
-  - If Phoenix accepts `http://127.0.0.1` / `ws://127.0.0.1` → plaintext loopback bound strictly to `127.0.0.1` (never `0.0.0.0`), with regular TLS 1.3 upstream to `discord.com`.
-  - If Phoenix enforces `https://` / `wss://` using `rustls-platform-verifier` → locally generated root CA scoped strictly to `127.0.0.1` (opt-in by the user), or fall back to Mode B if certificate pinning is enabled.
+### Mode A: Local TLS-Terminating Proxy via `--proxy-server` (Preferred — Confirmed on macOS in `Exp 0.1`)
+- **Activation:** Launch the **unmodified, officially signed** Phoenix binary with `--proxy-server=http://127.0.0.1:<port>` (and optional `--proxy-bypass-list`).
+- **Why not `LIBDISCORD_*` or `HTTPS_PROXY`?** Confirmed in [Exp 0.1](../recon/exp-0.1-results.md): Stable Phoenix (`2.0.101321`) is built without `libdiscord-dev`'s `dev` feature and immediately exits with code `78` if `LIBDISCORD_API_BASE` is set; `HTTPS_PROXY` env vars are ignored in favor of OS network settings (`SCDynamicStore`). By contrast, `--proxy-server` is natively honored by `net::proxy` for **both** REST (`discord.com:443`) and Gateway (`gateway.discord.gg:443`) traffic.
+- **Advantages:** Identical across platforms, zero binary patching, zero native hooks required, preserves macOS Code Signing, Login Keychain, DAVE E2EE, Krisp noise suppression, and `exediff` updater compatibility.
+- **TLS & Trust Model (verified in `Exp 0.1`):**
+  - Phoenix uses `rustls-platform-verifier` with **no certificate pinning** (`SSL_CERT_FILE` is ignored on macOS).
+  - Voxcord generates a unique per-machine local CA (ECDSA P-256, never shared across installs) and installs it with explicit user consent into the **per-user OS trust store** (macOS Login Keychain / Windows `CurrentUser\Root`).
+  - The local proxy binds strictly to `127.0.0.1` (never `0.0.0.0`), dynamically mints leaf certificates only for Discord hostnames (`discord.com`, `*.discord.gg`, `*.sentry.io`, etc.) while blindly tunneling unrelated hosts, and validates upstream Discord certificates strictly over TLS 1.3.
 
 ### Mode B: In-Process Interception (Fallback / Complement)
-- If Stable Phoenix ignores `LIBDISCORD_*` or enforces certificate pinning:
+- Fallback only if Discord later introduces certificate pinning or removes `--proxy-server` support:
 - Hook `libdiscord`'s networking/gateway dispatch layer (via Layer 2) and route decoded requests/events through the exact same `voxcord-net` pipeline.
 
 ---

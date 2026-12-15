@@ -33,10 +33,10 @@ Windows provides the cleanest native loading path because the original Phoenix e
 
 On macOS, the signed `Discord.app` uses **Hardened Runtime** (Team `53Q6R32WPB`), omits `allow-dyld-environment-variables` and `disable-library-validation`, and uses restricted `keychain-access-groups` (login token + DAVE E2EE keys). Voxcord therefore defines two paths evaluated in Phase 0 (`Exp 0.1` & `Exp 0.2`):
 
-#### Path A: Proxy Launcher (Minimal-Invasive, Layers 1 + 3)
-- Prerequisite: `Exp 0.1` confirms that Stable Phoenix honors `LIBDISCORD_API_BASE` and `LIBDISCORD_GATEWAY_URL`.
-- **Mechanism:** A lightweight launcher (`Voxcord.app` or CLI) starts the local `voxcord-net` proxy and spawns the **unmodified, originally signed** `phoenix-<ver>/Discord.app` with `LIBDISCORD_*` environment variables set.
-- **Advantages:** No re-signing, no Keychain breakage, no DAVE issues, zero `exediff` conflicts, high update resilience.
+#### Path A: Proxy Launcher (Minimal-Invasive, Layers 1 + 3 — Confirmed GO in `Exp 0.1`)
+- **Status:** Confirmed working on macOS Stable (`2.0.101321`) in [Exp 0.1](../recon/exp-0.1-results.md) (via `--proxy-server`, since `LIBDISCORD_*` is refused with exit code `78` in release builds).
+- **Mechanism:** A lightweight launcher (`Voxcord.app` or CLI) starts the local `voxcord-net` TLS proxy (using a per-machine local CA trusted in the user's Login Keychain) and spawns the **unmodified, originally signed** `phoenix-<ver>/Discord.app` with `--proxy-server=http://127.0.0.1:<port>`.
+- **Advantages:** No re-signing, no Keychain breakage, no DAVE E2EE issues, **Krisp noise suppression stays intact**, zero `exediff` conflicts, and high update resilience.
 - **Limitation:** Does not provide Layer 2 native hooks (Mana themes, native UI hooks).
 
 #### Path B: Isolated APFS Bundle Clone + `LC_LOAD_DYLIB` (Full Modding, Layers 0–3)
@@ -46,7 +46,7 @@ On macOS, the signed `Discord.app` uses **Hardened Runtime** (Team `53Q6R32WPB`)
   2. An `LC_LOAD_DYLIB` load command pointing to `libvoxcord_loader.dylib` (bundle-relative `@executable_path/../Frameworks/...`) is inserted into the cloned Mach-O binary.
   3. The clone is signed locally — either ad-hoc or (preferred for Keychain persistence across updates) with a local self-signed code-signing certificate (`Voxcord Local Signer`) created once in the user's Login Keychain.
   4. `Voxcord.app` launches the patched clone and watches Discord's directory for new `phoenix-*` versions to clone automatically.
-- **Verified in `Exp 0.2`:** Whether login sessions and DAVE persistent keys remain stable across restarts/updates when signed with a persistent local certificate.
+- **Verified in `Exp 0.2`:** Whether login sessions, DAVE persistent keys, and Krisp (whose SDK loader explicitly checks app signature verification, as observed in `Exp 0.1`) remain functional under a persistent local certificate.
 
 ### 2.3 Linux (x64 / ARM64) — `LD_PRELOAD` (Architecturally Planned)
 - Once a Linux Phoenix build ships: a wrapper script / `.desktop` override sets `LD_PRELOAD=/path/to/libvoxcord_loader.so`.
