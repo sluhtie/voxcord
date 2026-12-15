@@ -324,9 +324,25 @@ static void voxcord_row_clicked(void *self_ptr, void *a1, void *a2, void *a3, vo
              a1, a2, a3, a4);
     voxcord_log(buf);
 
-    // Phase 3b, Milestone A — Step 2 experiment: webview intentionally DISABLED so we can
-    // observe whether Discord renders the native placeholder content on our click (the
-    // selector override routes to it). Re-enabled once native content rendering is proven.
+    // Phase 3b, Milestone A — Step 2: clear the active-tab state on any click / ESC so that
+    // navigating to a real Discord category renders it normally again. The monitor fires on
+    // mouse-DOWN (clearing the flag); a Voxcord row re-sets the flag afterwards via this very
+    // action handler, so a Voxcord page stays shown while a real category does not.
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
+                                              handler:^NSEvent *(NSEvent *ev) {
+                                                  g_active_voxcord_tab = 0;
+                                                  return ev;
+                                              }];
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                              handler:^NSEvent *(NSEvent *ev) {
+                                                  if (ev.keyCode == 53) g_active_voxcord_tab = 0;
+                                                  return ev;
+                                              }];
+    });
+
+    // Webview intentionally still DISABLED during Milestone A (native content WIP).
     (void)a1;
     (void)a2;
     (void)a3;

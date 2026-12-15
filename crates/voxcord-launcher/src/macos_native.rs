@@ -554,6 +554,30 @@ pub fn find_page_selector_rva(binary: &[u8]) -> Option<u64> {
     None
 }
 
+/// Replaces Discord's "page not ported" placeholder body text with a Voxcord message in the
+/// isolated clone (pure, equal-length data patch — no code hooks). Our panels are the only
+/// pages that reach this placeholder in practice. Returns the number of occurrences patched.
+/// Phase 3b, Milestone A — Step 1.
+pub fn patch_placeholder_text(bytes: &mut [u8]) -> usize {
+    // Must be exactly the same length as the original (35 bytes); the renderer may take the
+    // length from a fixed field, so we fill the whole span.
+    const ORIG: &[u8] = b"This page isn't available here yet.";
+    const NEW: &[u8] = b"Voxcord native settings coming soon";
+    debug_assert_eq!(ORIG.len(), NEW.len());
+    if ORIG.len() != NEW.len() {
+        return 0;
+    }
+    let mut count = 0usize;
+    let mut search = 0usize;
+    while let Some(rel) = bytes[search..].windows(ORIG.len()).position(|w| w == ORIG) {
+        let at = search + rel;
+        bytes[at..at + NEW.len()].copy_from_slice(NEW);
+        count += 1;
+        search = at + NEW.len();
+    }
+    count
+}
+
 /// Injects an `LC_LOAD_DYLIB` load command for `@loader_path/libvoxcord_settings.dylib`
 /// into the Mach-O header padding of the cloned binary (idempotent; zero offset shift).
 pub fn inject_lc_load_dylib(binary: &mut [u8]) -> Result<bool> {

@@ -847,6 +847,14 @@ fn apply_mana_theme_to_clone(
                         tracing::warn!("could not resolve page selector RVA");
                     }
                 }
+                // Phase 3b Step 1: Voxcord text for the native placeholder content page.
+                let patched_text = macos_native::patch_placeholder_text(&mut bytes);
+                if patched_text > 0 {
+                    tracing::info!(
+                        occurrences = patched_text,
+                        "patched native placeholder content text to Voxcord message"
+                    );
+                }
                 tracing::info!(
                     rva = %format!("0x{rva:x}"),
                     "installed native Voxcord Settings sidebar dylib into isolated clone"
