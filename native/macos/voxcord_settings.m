@@ -127,10 +127,20 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 @property (nonatomic, strong) id keyMonitor;
 @property (nonatomic, strong) id clickMonitor;
 @property (nonatomic, assign) CGFloat sidebarRightEdge;
+@property (nonatomic, assign) BOOL shouldBeVisible;
 + (instancetype)shared;
 - (void)showTab:(int)tab;
 - (void)hidePanel;
+- (void)reassert;
 @end
+
+// Discord Phoenix's User Settings is a centered rounded MODAL card, not a full-window overlay.
+// Measured on build 2.0.101321 (1958x1220 window): the card is centered, ~1398x1075, with a
+// ~268px-wide sidebar column on its left. Our panel must fill the card's CONTENT area (right of
+// that sidebar), NOT reach the window edges — otherwise it spills onto the dimmed backdrop.
+#define VOX_MODAL_W 1398.0
+#define VOX_MODAL_H 1075.0
+#define VOX_MODAL_SIDEBAR_W 268.0
 
 @implementation VoxcordEmbeddedPanel
 
@@ -173,12 +183,14 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
                         weakSelf.sidebarRightEdge = estRight;
                     }
                 }
-                // Check if click is outside our embedded WKWebView container
-                if (weakSelf.containerView && !weakSelf.containerView.hidden) {
+                // Hide only when the click clearly navigates away: outside our container AND
+                // to the left of it (the settings sidebar) or below/above the card. A click
+                // inside the panel keeps it open.
+                if (weakSelf.shouldBeVisible && weakSelf.containerView) {
                     NSPoint inWin = [win.contentView convertPoint:pt fromView:nil];
                     if (!NSPointInRect(inWin, weakSelf.containerView.frame)) {
                         int64_t clickAt = now_ms();
-                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(65 * NSEC_PER_MSEC)),
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(70 * NSEC_PER_MSEC)),
                                        dispatch_get_main_queue(), ^{
                             if (g_last_voxcord_click_ms < clickAt - 10) {
                                 g_active_voxcord_tab = 0;
@@ -191,14 +203,45 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
             return ev;
         }];
 
-        _resizeTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        // Discord rebuilds its GPUI content view on resize / focus change, which orphans our
+        // overlay and makes it vanish. Re-assert (re-attach + refit + raise) on those events and
+        // on a short timer so the panel stays put.
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        for (NSNotificationName name in @[
+                 NSWindowDidResizeNotification, NSWindowDidBecomeKeyNotification,
+                 NSWindowDidMoveNotification, NSApplicationDidBecomeActiveNotification
+             ]) {
+            [nc addObserverForName:name
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification *_Nonnull note) {
+                            (void)note;
+                            [weakSelf reassert];
+                        }];
+        }
+        _resizeTimer = [NSTimer scheduledTimerWithTimeInterval:0.12 repeats:YES block:^(NSTimer * _Nonnull timer) {
             (void)timer;
-            if (weakSelf.containerView && !weakSelf.containerView.hidden) {
-                [weakSelf updateFrame];
-            }
+            [weakSelf reassert];
         }];
     }
     return self;
+}
+
+// Keeps the panel attached to the CURRENT settings window's content view, on top, and correctly
+// sized — as long as it should be visible. Cheap no-op otherwise.
+- (void)reassert {
+    if (!self.shouldBeVisible || !self.containerView) return;
+    NSWindow *win = [NSApp keyWindow] ?: [NSApp mainWindow] ?: self.attachedWindow;
+    if (!win || !win.contentView) return;
+    NSView *content = win.contentView;
+    // Re-attach only when orphaned (resize/focus rebuilt the view tree) or no longer on top.
+    if (self.containerView.superview != content || content.subviews.lastObject != self.containerView) {
+        [self.containerView removeFromSuperview];
+        [content addSubview:self.containerView positioned:NSWindowAbove relativeTo:nil];
+        self.attachedWindow = win;
+    }
+    self.containerView.hidden = NO;
+    [self updateFrame];
 }
 
 - (NSString *)tabNameForId:(int)tab {
@@ -243,21 +286,28 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     if (!win || !win.contentView || !self.containerView) return;
 
     NSRect bounds = win.contentView.bounds;
-    CGFloat leftX = self.sidebarRightEdge > 220.0 ? self.sidebarRightEdge : MAX(260.0, bounds.size.width * 0.27);
-    if (leftX > bounds.size.width - 420.0) {
-        leftX = MAX(220.0, bounds.size.width * 0.24);
-    }
-    // Fill the whole settings content region (sidebar's right edge → window edges).
-    // Only a thin top inset clears the macOS traffic-light / drag strip; the page's
-    // own 60px top padding supplies Discord's native content breathing room, and the
-    // flush right/bottom edges remove any "floating card" seam.
-    CGFloat topInset = 28.0;
-    CGFloat bottomInset = 0.0;
-    CGFloat rightInset = 0.0;
-    CGFloat w = MAX(380.0, bounds.size.width - leftX - rightInset);
-    CGFloat h = MAX(320.0, bounds.size.height - topInset - bottomInset);
+    CGFloat winW = bounds.size.width;
+    CGFloat winH = bounds.size.height;
 
-    NSRect target = NSMakeRect(leftX, bottomInset, w, h);
+    // The settings modal is a centered card of (at most) VOX_MODAL_W x VOX_MODAL_H; on smaller
+    // windows it shrinks to fit with a small margin. Our panel fills the card's content area
+    // (right of its ~VOX_MODAL_SIDEBAR_W sidebar) and stays strictly inside the card.
+    CGFloat minMargin = 10.0;
+    CGFloat modalW = MIN(VOX_MODAL_W, winW - 2.0 * minMargin);
+    CGFloat modalH = MIN(VOX_MODAL_H, winH - 2.0 * minMargin);
+    if (modalW < 360.0) modalW = MAX(360.0, winW - 2.0 * minMargin);
+    if (modalH < 300.0) modalH = MAX(300.0, winH - 2.0 * minMargin);
+    CGFloat modalLeft = (winW - modalW) / 2.0;
+    CGFloat modalBottom = (winH - modalH) / 2.0; // bottom-origin
+    CGFloat sidebarW = (modalW < VOX_MODAL_W) ? VOX_MODAL_SIDEBAR_W * (modalW / VOX_MODAL_W)
+                                              : VOX_MODAL_SIDEBAR_W;
+
+    CGFloat x = modalLeft + sidebarW;
+    CGFloat y = modalBottom;
+    CGFloat w = MAX(240.0, modalW - sidebarW);
+    CGFloat h = MAX(240.0, modalH);
+
+    NSRect target = NSMakeRect(x, y, w, h);
     if (!NSEqualRects(self.containerView.frame, target)) {
         self.containerView.frame = target;
     }
@@ -275,6 +325,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     }
     if (!win) return;
 
+    self.shouldBeVisible = YES;
     [self ensureViewsAttachedToWindow:win];
     self.containerView.hidden = NO;
 
@@ -294,6 +345,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 }
 
 - (void)hidePanel {
+    self.shouldBeVisible = NO;
     if (self.containerView) {
         self.containerView.hidden = YES;
     }
