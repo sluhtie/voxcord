@@ -70,7 +70,7 @@
     background: var(--card); border: 1px solid var(--border); border-radius: 16px;
     padding: 20px 22px;
   }
-  section h2 { margin: 0 0 14px; font-size: 16px; display: flex; align-items: center; justify-content: space-between; }
+  section h2 { margin: 0 0 14px; font-size: 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .plugin-list, .theme-list { display: grid; gap: 10px; }
   .plugin, .theme-card {
     display: flex; align-items: center; justify-content: space-between; gap: 16px;
@@ -78,8 +78,14 @@
     padding: 14px 16px;
   }
   .theme-card.active { border-color: var(--indigo); box-shadow: 0 0 0 1px rgba(99,102,241,0.35); }
-  .plugin-info h3, .theme-info h3 { margin: 0; font-size: 15px; }
+  .plugin-info h3, .theme-info h3 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .plugin-info p, .theme-info p { margin: 4px 0 6px; font-size: 13px; color: var(--sub); }
+  .swatches { display: flex; gap: 6px; margin-top: 6px; }
+  .swatch {
+    width: 18px; height: 18px; border-radius: 50%;
+    border: 1px solid rgba(255,255,255,0.22);
+    box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+  }
   .caps { display: flex; flex-wrap: wrap; gap: 6px; }
   .cap {
     font-size: 11px; padding: 2px 8px; border-radius: 6px;
@@ -104,12 +110,19 @@
   .btn {
     cursor: pointer; border: none; border-radius: 10px; padding: 9px 16px;
     background: linear-gradient(135deg, var(--indigo), #4f46e5); color: #fff;
-    font-weight: 600; font-size: 13px;
+    font-weight: 600; font-size: 13px; white-space: nowrap;
   }
   .btn.secondary {
     background: var(--obsidian); border: 1px solid var(--border); color: var(--text);
   }
-  .btn:disabled { opacity: 0.5; cursor: default; }
+  .btn.sm { padding: 6px 12px; font-size: 12px; }
+  .btn:disabled { opacity: 0.5; cursor: wait; }
+  .banner {
+    display: none; padding: 10px 14px; border-radius: 10px; margin-bottom: 12px;
+    font-size: 13px; background: rgba(16,185,129,0.14); color: #6ee7b7;
+    border: 1px solid rgba(16,185,129,0.35);
+  }
+  .banner.err { background: rgba(255,107,74,0.16); color: #fca5a5; border-color: rgba(255,107,74,0.4); }
   pre {
     background: var(--obsidian); border: 1px solid var(--border); border-radius: 10px;
     padding: 12px; overflow: auto; font-size: 12px; color: #c7d2fe; max-height: 260px;
@@ -139,23 +152,27 @@
   </div>
 
   <section>
+    <h2>
+      <span>Mana Themes <span class="muted" id="theme-count"></span></span>
+      <button class="btn secondary sm" id="reset-theme-btn">Reset to Default Discord</button>
+    </h2>
+    <div id="theme-banner" class="banner"></div>
+    <div id="themes" class="theme-list"><div class="muted">Loading themes…</div></div>
+  </section>
+
+  <section>
     <h2>Plugins <span class="muted" id="plugin-count"></span></h2>
     <div id="plugins" class="plugin-list"><div class="muted">Loading plugins…</div></div>
   </section>
 
   <section>
-    <h2>Mana Themes <span class="muted" id="theme-count"></span></h2>
-    <p class="muted" style="margin-top:0">Select a theme below, then apply it to a safe macOS clone via <code>voxcord themes apply &lt;id&gt;</code> and launch with <code>voxcord run --themed --ui</code>.</p>
-    <div id="themes" class="theme-list"><div class="muted">Loading themes…</div></div>
-  </section>
-
-  <section>
     <h2>Vencord / BetterDiscord CSS → Mana TOML Importer</h2>
-    <p class="muted" style="margin-top:0">Paste any legacy <code>.theme.css</code> snippet to preview or save it directly to your Voxcord themes folder.</p>
+    <p class="muted" style="margin-top:0">Paste any legacy <code>.theme.css</code> snippet to preview, save, or apply it right away.</p>
     <textarea id="css-input" placeholder="/* @name My Theme */&#10;:root {&#10;  --background-primary: #1e1e2e;&#10;  --background-secondary: #181825;&#10;  --text-normal: #cdd6f4;&#10;  --brand-experiment: #cba6f7;&#10;}"></textarea>
     <div class="actions">
-      <button class="btn" id="import-btn">Preview TOML</button>
-      <button class="btn secondary" id="save-theme-btn">Import &amp; Save to Themes</button>
+      <button class="btn secondary" id="import-btn">Preview TOML</button>
+      <button class="btn secondary" id="save-theme-btn">Import &amp; Save</button>
+      <button class="btn" id="save-apply-btn">Import, Save &amp; Apply</button>
     </div>
     <div id="import-summary" class="muted" style="margin-top:8px"></div>
     <pre id="toml-output" style="display:none"></pre>
@@ -164,6 +181,7 @@
 
 <script>
 const TOKEN = "__VOXCORD_UI_TOKEN__";
+let themeBusy = false;
 
 function escapeHtml(s) {
   return String(s ?? "")
@@ -171,6 +189,13 @@ function escapeHtml(s) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function showBanner(msg, isError) {
+  const el = document.getElementById("theme-banner");
+  el.textContent = msg;
+  el.className = isError ? "banner err" : "banner";
+  el.style.display = "block";
 }
 
 async function api(path, body) {
@@ -182,6 +207,28 @@ async function api(path, body) {
   }
   const res = await fetch(path, opts);
   return res.json();
+}
+
+async function applyTheme(id, name) {
+  if (themeBusy) return;
+  themeBusy = true;
+  showBanner(`Applying "${name || id}" (cloning & signing safely)…`, false);
+  refresh();
+  try {
+    const res = await api("/api/themes/apply", { id, restart: true });
+    if (res.error) {
+      showBanner(`Error: ${res.error}`, true);
+    } else if (res.restarting) {
+      showBanner(`Applied "${res.name}" (${res.tokens_patched} colors) — restarting Discord now!`, false);
+    } else {
+      showBanner(`Applied "${res.name}" (${res.tokens_patched} colors). Launch with: voxcord run --themed --ui`, false);
+    }
+  } catch (e) {
+    showBanner(`Failed to apply theme: ${e}`, true);
+  } finally {
+    themeBusy = false;
+    refresh();
+  }
 }
 
 async function refresh() {
@@ -240,19 +287,22 @@ async function refresh() {
       tContainer.innerHTML = "";
       for (const t of themeData.themes) {
         const isActive = themeData.active_theme === t.id;
+        const swatches = (t.preview_colors || [])
+          .map(hex => `<span class="swatch" style="background:${escapeHtml(hex)}" title="${escapeHtml(hex)}"></span>`)
+          .join("");
         const card = document.createElement("div");
         card.className = "theme-card" + (isActive ? " active" : "");
         card.innerHTML = `
           <div class="theme-info">
-            <h3>${escapeHtml(t.name)} <span class="muted">(${escapeHtml(t.id)} · base: ${escapeHtml(t.base)} · ${t.token_count} tokens)</span></h3>
+            <h3>${escapeHtml(t.name)} ${isActive ? '<span class="cap">Active</span>' : ''} <span class="muted">${t.token_count} tokens</span></h3>
             <p>${escapeHtml(t.description || "Custom Mana theme")}</p>
+            <div class="swatches">${swatches}</div>
           </div>
-          <button class="btn ${isActive ? "" : "secondary"}">${isActive ? "Selected" : "Select"}</button>
+          <button class="btn ${isActive ? "secondary" : ""}" ${themeBusy ? "disabled" : ""}>
+            ${themeBusy ? "Working…" : (isActive ? "Re-Apply" : "Apply & Restart")}
+          </button>
         `;
-        card.querySelector("button").addEventListener("click", async () => {
-          await api("/api/themes/select", { id: isActive ? "" : t.id });
-          refresh();
-        });
+        card.querySelector("button").addEventListener("click", () => applyTheme(t.id, t.name));
         tContainer.appendChild(card);
       }
     }
@@ -261,7 +311,26 @@ async function refresh() {
   }
 }
 
-async function runImport(save) {
+document.getElementById("reset-theme-btn").addEventListener("click", async () => {
+  if (themeBusy) return;
+  themeBusy = true;
+  showBanner("Resetting to stock Discord Phoenix…", false);
+  try {
+    const res = await api("/api/themes/reset", { restart: true });
+    if (res.error) {
+      showBanner(`Error: ${res.error}`, true);
+    } else {
+      showBanner(res.restarting ? "Restored stock Discord — restarting now!" : "Theme cleared in config.", false);
+    }
+  } catch (e) {
+    showBanner(`Reset failed: ${e}`, true);
+  } finally {
+    themeBusy = false;
+    refresh();
+  }
+});
+
+async function runImport(save, andApply) {
   const css = document.getElementById("css-input").value;
   const res = await api("/api/themes/import-css", { css, save });
   const pre = document.getElementById("toml-output");
@@ -274,12 +343,14 @@ async function runImport(save) {
     sum.textContent = `Mapped ${res.mapped_tokens} Mana tokens (${res.unmapped_count} unmapped CSS vars, ${res.skipped_rules} selector rules skipped).${savedNote}`;
     pre.textContent = res.toml;
     pre.style.display = "block";
-    if (save) refresh();
+    if (save) await refresh();
+    if (andApply && res.id) await applyTheme(res.id, res.name);
   }
 }
 
-document.getElementById("import-btn").addEventListener("click", () => runImport(false));
-document.getElementById("save-theme-btn").addEventListener("click", () => runImport(true));
+document.getElementById("import-btn").addEventListener("click", () => runImport(false, false));
+document.getElementById("save-theme-btn").addEventListener("click", () => runImport(true, false));
+document.getElementById("save-apply-btn").addEventListener("click", () => runImport(true, true));
 
 refresh();
 setInterval(refresh, 3000);

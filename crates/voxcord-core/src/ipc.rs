@@ -158,7 +158,13 @@ async fn serve_ipc_conn(
                         "error": { "code": -32001, "message": "unauthorized IPC token" }
                     })
                 } else {
-                    match handler.handle(&req.method, req.params) {
+                    let h = handler.clone();
+                    let method = req.method;
+                    let params = req.params;
+                    let handled = tokio::task::spawn_blocking(move || h.handle(&method, params))
+                        .await
+                        .unwrap_or_else(|e| Err((-32603, format!("ipc worker error: {e}"))));
+                    match handled {
                         Ok(result) => json!({
                             "jsonrpc": "2.0",
                             "id": req.id,

@@ -8,7 +8,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -167,6 +168,10 @@ enum ThemeAction {
     },
 }
 
+enum PhoenixControl {
+    Restart { themed: bool },
+}
+
 struct LauncherIpcHandler {
     proxy_addr: String,
     safe_mode: bool,
@@ -174,6 +179,10 @@ struct LauncherIpcHandler {
     metrics: Arc<ProxyMetrics>,
     state: StateMirror,
     runtime: PluginRuntime,
+    paths: VoxcordPaths,
+    channel: String,
+    phoenix_ctrl: Option<tokio::sync::mpsc::UnboundedSender<PhoenixControl>>,
+    apply_lock: Arc<Mutex<()>>,
 }
 
 impl IpcHandler for LauncherIpcHandler {
@@ -213,6 +222,79 @@ impl IpcHandler for LauncherIpcHandler {
                 }
             }
             "state.stats" => Ok(json!(self.state.stats())),
+            "themes.apply" => {
+                let id = params
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| (-32602, "missing string param 'id'".into()))?;
+                let restart = params
+                    .get("restart")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let _guard = self
+                    .apply_lock
+                    .lock()
+                    .map_err(|_| (-32603, "theme apply lock poisoned".into()))?;
+
+                let theme_entry = discover_themes(&resolve_theme_dirs(&self.paths))
+                    .into_iter()
+                    .find(|t| t.id == id)
+                    .ok_or_else(|| (-32004, format!("theme '{id}' not found")))?;
+
+                let doc = ThemeDocument::load_from_file(&theme_entry.path)
+                    .map_err(|e| (-32000, format!("failed to load theme: {e}")))?;
+                let compiled = doc
+                    .compile()
+                    .map_err(|e| (-32000, format!("failed to compile theme: {e}")))?;
+
+                let report = apply_mana_theme_to_clone(&self.paths, &self.channel, &compiled, true)
+                    .map_err(|e| (-32000, format!("{e:#}")))?;
+
+                if let Ok(mut cfg) = VoxcordConfig::load_or_default(&self.paths.config_file) {
+                    cfg.active_theme = Some(compiled.meta.id.clone());
+                    let _ = cfg.save_atomic(&self.paths.config_file);
+                }
+
+                let restarting = if restart {
+                    if let Some(ref tx) = self.phoenix_ctrl {
+                        tx.send(PhoenixControl::Restart { themed: true }).is_ok()
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+
+                Ok(json!({
+                    "id": compiled.meta.id,
+                    "name": compiled.meta.name,
+                    "tokens_patched": report.tokens_patched,
+                    "target_themes": report.target_themes,
+                    "restarting": restarting
+                }))
+            }
+            "themes.reset" => {
+                let restart = params
+                    .get("restart")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if let Ok(mut cfg) = VoxcordConfig::load_or_default(&self.paths.config_file) {
+                    cfg.active_theme = None;
+                    let _ = cfg.save_atomic(&self.paths.config_file);
+                }
+                let restarting = if restart {
+                    if let Some(ref tx) = self.phoenix_ctrl {
+                        tx.send(PhoenixControl::Restart { themed: false }).is_ok()
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                Ok(json!({ "active_theme": Value::Null, "restarting": restarting }))
+            }
             _ => Err((-32601, format!("unknown IPC method '{method}'"))),
         }
     }
@@ -598,9 +680,17 @@ fn cmd_themes(paths: &VoxcordPaths, action: ThemeAction) -> Result<()> {
                 .compile()
                 .with_context(|| format!("failed to compile theme {}", theme_path.display()))?;
 
-            apply_mana_theme_to_clone(paths, &channel, &compiled, !single_variant)?;
+            let report = apply_mana_theme_to_clone(paths, &channel, &compiled, !single_variant)?;
             cfg.active_theme = Some(compiled.meta.id.clone());
             cfg.save_atomic(&paths.config_file)?;
+            println!(
+                "[OK] Applied theme '{}' ({}) — patched {} Mana color slots across {:?} (original Discord untouched).",
+                compiled.meta.name,
+                compiled.meta.id,
+                report.tokens_patched,
+                report.target_themes
+            );
+            println!("     Launch with: voxcord run --themed --ui");
         }
         ThemeAction::Validate { file } => {
             let doc = ThemeDocument::load_from_file(&file)
@@ -665,7 +755,7 @@ fn apply_mana_theme_to_clone(
     channel: &str,
     compiled: &voxcord_theme::CompiledTheme,
     patch_all_dark: bool,
-) -> Result<()> {
+) -> Result<voxcord_theme::CatalogPatchReport> {
     let inst = discover_phoenix(channel)
         .with_context(|| format!("could not find Discord Phoenix for channel '{channel}'"))?;
     let src_app = inst
@@ -722,18 +812,7 @@ fn apply_mana_theme_to_clone(
         }
     }
 
-    println!(
-        "[OK] Applied theme '{}' ({}) to isolated clone {}",
-        compiled.meta.name,
-        compiled.meta.id,
-        dst_app.display()
-    );
-    println!(
-        "     Patched {} Mana color slots across {:?} (original Discord untouched).",
-        report.tokens_patched, report.target_themes
-    );
-    println!("     Launch with: voxcord run --themed --ui");
-    Ok(())
+    Ok(report)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -742,7 +821,7 @@ fn apply_mana_theme_to_clone(
     _channel: &str,
     compiled: &voxcord_theme::CompiledTheme,
     _patch_all_dark: bool,
-) -> Result<()> {
+) -> Result<voxcord_theme::CatalogPatchReport> {
     anyhow::bail!(
         "Theme '{}' compiled cleanly ({} tokens), but isolated Mana catalog cloning is currently only enabled for macOS APFS clones. Original Discord binaries are never modified in place.",
         compiled.meta.name,
@@ -844,6 +923,7 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
     .await
     .context("failed to start voxcord-net proxy")?;
 
+    let (ctrl_tx, mut ctrl_rx) = tokio::sync::mpsc::unbounded_channel::<PhoenixControl>();
     let proxy_url = format!("http://{}", proxy.addr);
     let ipc_handler = Arc::new(LauncherIpcHandler {
         proxy_addr: proxy_url.clone(),
@@ -852,6 +932,10 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
         metrics: proxy.metrics.clone(),
         state,
         runtime: runtime.clone(),
+        paths: paths.clone(),
+        channel: channel.clone(),
+        phoenix_ctrl: if no_launch { None } else { Some(ctrl_tx) },
+        apply_lock: Arc::new(Mutex::new(())),
     });
     let ipc = start_ipc_server(cfg.ipc_port, &paths.ipc_token, ipc_handler)
         .await
@@ -889,45 +973,72 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
         tracing::info!("running in --no-launch mode; press Ctrl+C to stop");
         tokio::signal::ctrl_c().await?;
     } else {
-        let exe = match phoenix_bin {
-            Some(p) => p,
-            None if themed => {
-                let themed_bin = paths
-                    .themed_clone_dir
-                    .join("Discord.app/Contents/MacOS/Discord");
-                if !themed_bin.is_file() {
-                    anyhow::bail!(
-                        "No themed clone found at {}. Run `voxcord themes apply <theme-id>` first.",
-                        themed_bin.display()
-                    );
+        let mut use_themed = themed;
+        loop {
+            let exe = match phoenix_bin {
+                Some(ref p) => p.clone(),
+                None if use_themed => {
+                    let themed_bin = paths
+                        .themed_clone_dir
+                        .join("Discord.app/Contents/MacOS/Discord");
+                    if !themed_bin.is_file() {
+                        anyhow::bail!(
+                            "No themed clone found at {}. Run `voxcord themes apply <theme-id>` first.",
+                            themed_bin.display()
+                        );
+                    }
+                    themed_bin
                 }
-                themed_bin
-            }
-            None => {
-                discover_phoenix(&channel)
-                    .with_context(|| {
-                        format!("could not find Discord Phoenix for channel '{channel}'")
-                    })?
-                    .executable
-            }
-        };
-        tracing::info!(
-            exe = %exe.display(),
-            proxy = %proxy_url,
-            "launching unmodified Discord Phoenix"
-        );
-        let mut child = Command::new(&exe)
-            .arg(format!("--proxy-server={proxy_url}"))
-            .stdin(Stdio::null())
-            .spawn()
-            .with_context(|| format!("failed to spawn {}", exe.display()))?;
+                None => {
+                    discover_phoenix(&channel)
+                        .with_context(|| {
+                            format!("could not find Discord Phoenix for channel '{channel}'")
+                        })?
+                        .executable
+                }
+            };
+            tracing::info!(
+                exe = %exe.display(),
+                proxy = %proxy_url,
+                themed = use_themed,
+                "launching Discord Phoenix"
+            );
+            let mut child = Command::new(&exe)
+                .arg(format!("--proxy-server={proxy_url}"))
+                .stdin(Stdio::null())
+                .spawn()
+                .with_context(|| format!("failed to spawn {}", exe.display()))?;
 
-        tokio::select! {
-            status = child.wait() => {
-                tracing::info!(?status, "Discord Phoenix exited");
+            enum LoopEvent {
+                Exited,
+                CtrlC,
+                Restart(bool),
             }
-            _ = tokio::signal::ctrl_c() => {
-                tracing::info!("Ctrl+C received; shutting down Voxcord");
+
+            let ev = tokio::select! {
+                status = child.wait() => {
+                    tracing::info!(?status, "Discord Phoenix exited");
+                    LoopEvent::Exited
+                }
+                _ = tokio::signal::ctrl_c() => {
+                    tracing::info!("Ctrl+C received; shutting down Voxcord");
+                    let _ = child.kill().await;
+                    LoopEvent::CtrlC
+                }
+                Some(PhoenixControl::Restart { themed: next_themed }) = ctrl_rx.recv() => {
+                    tracing::info!(themed = next_themed, "restarting Discord Phoenix to apply theme");
+                    let _ = child.kill().await;
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    LoopEvent::Restart(next_themed)
+                }
+            };
+
+            match ev {
+                LoopEvent::Restart(next_themed) => {
+                    use_themed = next_themed;
+                    continue;
+                }
+                LoopEvent::Exited | LoopEvent::CtrlC => break,
             }
         }
     }

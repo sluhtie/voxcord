@@ -40,6 +40,7 @@ pub struct DiscoveredTheme {
     pub description: String,
     pub base: String,
     pub token_count: usize,
+    pub preview_colors: Vec<String>,
     pub path: PathBuf,
 }
 
@@ -61,6 +62,18 @@ pub fn discover_themes(dirs: &[PathBuf]) -> Vec<DiscoveredTheme> {
         for path in paths {
             if let Ok(doc) = ThemeDocument::load_from_file(&path) {
                 if let Ok(compiled) = doc.compile() {
+                    let preview_keys = [
+                        "background-base-lowest",
+                        "background-base-lower",
+                        "background-base-low",
+                        "background-brand",
+                        "text-default",
+                    ];
+                    let preview_colors: Vec<String> = preview_keys
+                        .iter()
+                        .filter_map(|k| compiled.resolved_tokens.get(*k))
+                        .map(|c| c.to_hex())
+                        .collect();
                     by_id.insert(
                         compiled.meta.id.clone(),
                         DiscoveredTheme {
@@ -71,6 +84,7 @@ pub fn discover_themes(dirs: &[PathBuf]) -> Vec<DiscoveredTheme> {
                             description: compiled.meta.description,
                             base: compiled.meta.base,
                             token_count: compiled.resolved_tokens.len(),
+                            preview_colors,
                             path,
                         },
                     );

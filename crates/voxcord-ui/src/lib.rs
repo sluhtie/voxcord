@@ -237,6 +237,56 @@ async fn handle_http(mut stream: TcpStream, shared: Arc<SharedUi>) -> io::Result
             )
             .await
         }
+        ("POST", "/api/themes/apply") => {
+            let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let Some(id) = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return write_json(&mut stream, 400, &json!({ "error": "missing theme id" })).await;
+            };
+            let restart = payload
+                .get("restart")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            match IpcClient::from_token_file(&shared.ipc_token_path) {
+                Ok(client) => {
+                    match client
+                        .call("themes.apply", json!({ "id": id, "restart": restart }))
+                        .await
+                    {
+                        Ok(v) => write_json(&mut stream, 200, &v).await,
+                        Err(e) => {
+                            write_json(&mut stream, 500, &json!({ "error": e.to_string() })).await
+                        }
+                    }
+                }
+                Err(e) => write_json(&mut stream, 503, &json!({ "error": e.to_string() })).await,
+            }
+        }
+        ("POST", "/api/themes/reset") => {
+            let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let restart = payload
+                .get("restart")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            match IpcClient::from_token_file(&shared.ipc_token_path) {
+                Ok(client) => {
+                    match client
+                        .call("themes.reset", json!({ "restart": restart }))
+                        .await
+                    {
+                        Ok(v) => write_json(&mut stream, 200, &v).await,
+                        Err(e) => {
+                            write_json(&mut stream, 500, &json!({ "error": e.to_string() })).await
+                        }
+                    }
+                }
+                Err(e) => write_json(&mut stream, 503, &json!({ "error": e.to_string() })).await,
+            }
+        }
         ("POST", "/api/themes/select") => {
             let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let id = payload
