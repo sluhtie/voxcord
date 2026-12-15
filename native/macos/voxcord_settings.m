@@ -1,14 +1,14 @@
 // Voxcord Native macOS Settings Integration (loaded ONLY into isolated APFS clones).
 //
-// Hooks Discord Phoenix's User Settings sidebar section renderer (`render_sections_iter`)
-// to append a native GPUI "VOXCORD" category (Voxcord, Plugins, Themes) directly into
-// Discord's own Settings sidebar, and mounts a native WKWebView over the Settings content
-// area when a Voxcord item is selected.
+// Hooks Discord Phoenix's live User Settings sidebar entry push (`Vec<SidebarListEntry>::push`)
+// to inject a native GPUI "VOXCORD" category ("Voxcord", "Plugins", "Themes") right above
+// "Log Out" in Discord's own Settings sidebar, with a native click callback that mounts
+// an embedded WKWebView over the Settings content area inside Discord's NSWindow.
 //
 // Safety invariants:
 // - Never runs in helper/crash-handler subprocesses or pre-malloc-reexec boot pass.
 // - Verifies exact ARM64 prologue bytes before patching; cleanly no-ops on mismatch.
-// - Never mutates Discord's heap-allocated Vec<Section> (uses a stack copy during render).
+// - Uses inline SharedStrings (0 heap alloc) and zero-sized Box<dyn Fn> vtable (0 dealloc).
 // - Never modifies original Discord.app binaries.
 
 #import <Cocoa/Cocoa.h>
@@ -18,7 +18,6 @@
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,73 +27,52 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-// ---- Verified Discord Phoenix 2.0.101321 ARM64 Struct Layouts ----
+// ---- Verified Discord Phoenix 2.0.101321 ARM64 Live Sidebar Layouts ----
 
+// GPUI inline SharedString (24 bytes): byte[0] = len (0..=23), bytes[1..1+len] = UTF-8.
+// Zero heap allocation, zero Drop work.
 typedef struct __attribute__((packed)) {
     uint8_t bytes[24];
 } PhoenixSharedString;
 
-// PageKey (24 bytes):
-//   tag = 0: BuiltIn(u8 at +1)
-//   tag = 1: LogOut
-//   tag = 2: Custom(&'static str: ptr at +8, len at +16)
+// SidebarListEntry (0xa8 = 168 bytes), pushed by Vec<SidebarListEntry>::push (rva 0x3381c4)
+//   tag = 0: Clickable Row
+//     +0x08..0x20: id (SharedString, e.g. "us-logout")
+//     +0x20..0x38: label (SharedString)
+//     +0x38..0x50: badge (byte[0] = 0xff => None)
+//     +0x50..0x60: Box<dyn Fn> { data_ptr, vtable_ptr }
+//     +0x70..0x90: secondary/trailing metadata (cloned from template)
+//     +0xa0..0xa2: icon (u16)
+//     +0xa2      : is_selected (u8)
+//     +0xa3      : is_danger (u8)
+//   tag = 2: Category Heading
+//     +0x08..0x20: title (SharedString)
+//   tag = 7: Horizontal Separator
 typedef struct {
-    uint8_t tag;
-    uint8_t pad[7];
-    const char *ptr;
-    size_t len;
-} PhoenixPageKey;
+    uint8_t raw[168];
+} PhoenixSidebarEntry;
 
-// SidebarItem (0x50 = 80 bytes)
-typedef struct {
-    PhoenixPageKey id;          // +0x00..0x18 (24 bytes)
-    PhoenixSharedString label;  // +0x18..0x30 (24 bytes)
-    uint8_t badge[24];          // +0x30..0x48 (24 bytes; byte[0]=0xff => None)
-    uint16_t icon;              // +0x48..0x4a
-    uint8_t danger_color;       // +0x4a
-    uint8_t external_icon;      // +0x4b
-    uint8_t pad[4];             // +0x4c..0x50
-} PhoenixSidebarItem;
+_Static_assert(sizeof(PhoenixSharedString) == 24, "PhoenixSharedString must be 24 bytes");
+_Static_assert(sizeof(PhoenixSidebarEntry) == 168, "PhoenixSidebarEntry must be 168 bytes");
 
-// Section (0x38 = 56 bytes)
-typedef struct {
-    size_t items_cap;                 // +0x00
-    const PhoenixSidebarItem *items;  // +0x08
-    size_t items_len;                 // +0x10
-    PhoenixSharedString title;        // +0x18..0x30 (24 bytes)
-    uint8_t title_flag;               // +0x30
-    uint8_t pad[7];                   // +0x31..0x38
-} PhoenixSection;
-
-// Arguments passed in x1 to render_sections_iter (0x48 = 72 bytes)
-typedef struct {
-    const PhoenixSection *start;    // +0x00
-    const PhoenixSection *end;      // +0x08
-    size_t start_idx;               // +0x10
-    const size_t *last_idx_ptr;     // +0x18
-    const PhoenixPageKey *selected; // +0x20
-    const void *host_ctx;           // +0x28
-    const void *flag1;              // +0x30
-    const void *flag2;              // +0x38
-    const void *theme_ctx;          // +0x40
-} SectionIterArgs;
-
-_Static_assert(sizeof(PhoenixPageKey) == 24, "PhoenixPageKey must be 24 bytes");
-_Static_assert(sizeof(PhoenixSidebarItem) == 80, "PhoenixSidebarItem must be 80 bytes");
-_Static_assert(sizeof(PhoenixSection) == 56, "PhoenixSection must be 56 bytes");
-
-typedef void *(*RenderSectionsFn)(void *div_ptr, SectionIterArgs *args);
+typedef void (*PushEntryFn)(void *vec, PhoenixSidebarEntry *entry);
 
 // ---- Globals ----
 
-static RenderSectionsFn g_orig_render_sections = NULL;
-static PhoenixSidebarItem g_voxcord_items[3];
-static PhoenixSection g_voxcord_section;
-static bool g_items_initialized = false;
+static PushEntryFn g_orig_push_entry = NULL;
 static char g_ui_base_url[256] = "http://127.0.0.1:18445";
 
-static volatile int64_t g_last_sidebar_render_ms = 0;
 static volatile int g_active_voxcord_tab = 0; // 0=none, 1=overview, 2=plugins, 3=themes
+static volatile int64_t g_last_voxcord_click_ms = 0;
+static volatile uint16_t g_borrowed_icon = 0xa2;
+static volatile bool g_logged_inject = false;
+static __thread bool g_in_hook = false;
+
+typedef struct {
+    int tab_id;
+} VoxcordClickCtx;
+
+static VoxcordClickCtx g_click_ctxs[3] = { { 1 }, { 2 }, { 3 } };
 
 // ---- Helpers ----
 
@@ -121,62 +99,20 @@ static PhoenixSharedString make_inline_shared_string(const char *ascii) {
     return s;
 }
 
-static void init_voxcord_section(const PhoenixSection *orig_start, size_t orig_count) {
-    if (g_items_initialized) return;
-
-    // Borrow valid icon IDs and heading style flag from existing live sections so we
-    // never risk an out-of-range Mana icon discriminant across Phoenix versions.
-    uint16_t icon0 = 0, icon1 = 0, icon2 = 0;
-    uint8_t heading_flag = 0;
-    for (size_t i = 0; i < orig_count; i++) {
-        if (orig_start[i].title.bytes[0] > 0) {
-            heading_flag = orig_start[i].title_flag;
-        }
-        if (orig_start[i].items && orig_start[i].items_len > 0) {
-            if (icon0 == 0) icon0 = orig_start[i].items[0].icon;
-            if (orig_start[i].items_len > 1 && icon1 == 0) icon1 = orig_start[i].items[1].icon;
-            if (orig_start[i].items_len > 2 && icon2 == 0) icon2 = orig_start[i].items[2].icon;
-        }
+static bool shared_string_equals(const uint8_t *ss, const char *lit) {
+    size_t lit_len = strlen(lit);
+    uint8_t tag = ss[0];
+    if (tag <= 23) {
+        return tag == lit_len && memcmp(ss + 1, lit, lit_len) == 0;
     }
-    if (icon1 == 0) icon1 = icon0;
-    if (icon2 == 0) icon2 = icon0;
-
-    static const char kIdOverview[] = "voxcord-overview";
-    static const char kIdPlugins[]  = "voxcord-plugins";
-    static const char kIdThemes[]   = "voxcord-themes";
-
-    memset(g_voxcord_items, 0, sizeof(g_voxcord_items));
-
-    g_voxcord_items[0].id.tag = 2;
-    g_voxcord_items[0].id.ptr = kIdOverview;
-    g_voxcord_items[0].id.len = sizeof(kIdOverview) - 1;
-    g_voxcord_items[0].label = make_inline_shared_string("Voxcord");
-    g_voxcord_items[0].badge[0] = 0xff;
-    g_voxcord_items[0].icon = icon0;
-
-    g_voxcord_items[1].id.tag = 2;
-    g_voxcord_items[1].id.ptr = kIdPlugins;
-    g_voxcord_items[1].id.len = sizeof(kIdPlugins) - 1;
-    g_voxcord_items[1].label = make_inline_shared_string("Plugins");
-    g_voxcord_items[1].badge[0] = 0xff;
-    g_voxcord_items[1].icon = icon1;
-
-    g_voxcord_items[2].id.tag = 2;
-    g_voxcord_items[2].id.ptr = kIdThemes;
-    g_voxcord_items[2].id.len = sizeof(kIdThemes) - 1;
-    g_voxcord_items[2].label = make_inline_shared_string("Themes");
-    g_voxcord_items[2].badge[0] = 0xff;
-    g_voxcord_items[2].icon = icon2;
-
-    memset(&g_voxcord_section, 0, sizeof(g_voxcord_section));
-    g_voxcord_section.items_cap = 3;
-    g_voxcord_section.items = g_voxcord_items;
-    g_voxcord_section.items_len = 3;
-    g_voxcord_section.title = make_inline_shared_string("VOXCORD");
-    g_voxcord_section.title_flag = heading_flag;
-
-    g_items_initialized = true;
-    voxcord_log("initialized VOXCORD GPUI sidebar section (Voxcord, Plugins, Themes)");
+    if (tag == 24) {
+        const char *ptr = NULL;
+        size_t len = 0;
+        memcpy(&ptr, ss + 8, sizeof(ptr));
+        memcpy(&len, ss + 16, sizeof(len));
+        return ptr && len == lit_len && memcmp(ptr, lit, lit_len) == 0;
+    }
+    return false;
 }
 
 // ---- Native Embedded WKWebView Panel Inside Discord's NSWindow ----
@@ -187,7 +123,7 @@ static void init_voxcord_section(const PhoenixSection *orig_start, size_t orig_c
 @property (nonatomic, weak) NSWindow *attachedWindow;
 @property (nonatomic, assign) BOOL loadedOnce;
 @property (nonatomic, assign) int currentTab;
-@property (nonatomic, strong) NSTimer *watchdogTimer;
+@property (nonatomic, strong) NSTimer *resizeTimer;
 @property (nonatomic, strong) id keyMonitor;
 @property (nonatomic, strong) id clickMonitor;
 @property (nonatomic, assign) CGFloat sidebarRightEdge;
@@ -213,8 +149,9 @@ static void init_voxcord_section(const PhoenixSection *orig_start, size_t orig_c
         _sidebarRightEdge = 0;
         _currentTab = 0;
 
-        // Monitor ESC key to immediately dismiss the embedded Voxcord panel when Settings closes.
         __weak typeof(self) weakSelf = self;
+
+        // Immediately hide panel on ESC (closes Settings)
         _keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *ev) {
             if (ev.keyCode == 53 && weakSelf.containerView && !weakSelf.containerView.hidden) {
                 g_active_voxcord_tab = 0;
@@ -223,32 +160,42 @@ static void init_voxcord_section(const PhoenixSection *orig_start, size_t orig_c
             return ev;
         }];
 
-        // Track sidebar click X position to align right next to Discord's sidebar seamlessly.
+        // Track sidebar clicks: if user clicks any non-Voxcord area of Discord (another Settings tab
+        // or the Settings close X button), hide the embedded panel cleanly.
         _clickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *ev) {
             NSWindow *win = ev.window;
-            if (win) {
+            if (win && win.contentView) {
                 NSPoint pt = ev.locationInWindow;
-                // Only record clicks in the left sidebar area (left half of window)
-                if (pt.x > 20 && pt.x < win.contentView.bounds.size.width * 0.45) {
-                    CGFloat estimatedRight = MAX(260.0, pt.x + 110.0);
-                    if (estimatedRight < win.contentView.bounds.size.width * 0.48) {
-                        weakSelf.sidebarRightEdge = estimatedRight;
+                CGFloat winW = win.contentView.bounds.size.width;
+                if (pt.x > 16.0 && pt.x < winW * 0.45) {
+                    CGFloat estRight = MAX(260.0, pt.x + 115.0);
+                    if (estRight < winW * 0.48) {
+                        weakSelf.sidebarRightEdge = estRight;
+                    }
+                }
+                // Check if click is outside our embedded WKWebView container
+                if (weakSelf.containerView && !weakSelf.containerView.hidden) {
+                    NSPoint inWin = [win.contentView convertPoint:pt fromView:nil];
+                    if (!NSPointInRect(inWin, weakSelf.containerView.frame)) {
+                        int64_t clickAt = now_ms();
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(65 * NSEC_PER_MSEC)),
+                                       dispatch_get_main_queue(), ^{
+                            if (g_last_voxcord_click_ms < clickAt - 10) {
+                                g_active_voxcord_tab = 0;
+                                [weakSelf hidePanel];
+                            }
+                        });
                     }
                 }
             }
             return ev;
         }];
 
-        // Lightweight watchdog: if Discord Settings closed (sidebar stopped rendering), hide panel.
-        _watchdogTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        _resizeTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer * _Nonnull timer) {
             (void)timer;
-            if (!weakSelf.containerView || weakSelf.containerView.hidden) return;
-            if (g_active_voxcord_tab == 0) {
-                [weakSelf hidePanel];
-                return;
+            if (weakSelf.containerView && !weakSelf.containerView.hidden) {
+                [weakSelf updateFrame];
             }
-            // Keep layout aligned on window resize
-            [weakSelf updateFrame];
         }];
     }
     return self;
@@ -268,7 +215,7 @@ static void init_voxcord_section(const PhoenixSection *orig_start, size_t orig_c
     if (!self.containerView) {
         self.containerView = [[NSView alloc] initWithFrame:NSZeroRect];
         self.containerView.wantsLayer = YES;
-        self.containerView.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.09 green:0.10 blue:0.13 alpha:1.0] CGColor];
+        self.containerView.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.086 green:0.090 blue:0.114 alpha:1.0] CGColor];
         self.containerView.layer.cornerRadius = 10.0;
         self.containerView.layer.masksToBounds = YES;
         self.containerView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -293,11 +240,9 @@ static void init_voxcord_section(const PhoenixSection *orig_start, size_t orig_c
     if (!win || !win.contentView || !self.containerView) return;
 
     NSRect bounds = win.contentView.bounds;
-    // Discord Phoenix's User Settings modal has a left sidebar (~230-260px) inside a centered
-    // settings container or full-window split. Keep the left sidebar 100% uncovered!
-    CGFloat leftX = self.sidebarRightEdge > 220.0 ? self.sidebarRightEdge : MAX(260.0, bounds.size.width * 0.28);
+    CGFloat leftX = self.sidebarRightEdge > 220.0 ? self.sidebarRightEdge : MAX(260.0, bounds.size.width * 0.27);
     if (leftX > bounds.size.width - 420.0) {
-        leftX = MAX(220.0, bounds.size.width * 0.25);
+        leftX = MAX(220.0, bounds.size.width * 0.24);
     }
     CGFloat topInset = 56.0;
     CGFloat bottomInset = 24.0;
@@ -349,60 +294,142 @@ static void init_voxcord_section(const PhoenixSection *orig_start, size_t orig_c
 
 @end
 
-// ---- Hooked GPUI Settings Sidebar Renderer ----
+// ---- Zero-Sized Rust Box<dyn Fn> Static Vtable for Our Sidebar Rows ----
 
-static int detect_voxcord_tab(const PhoenixPageKey *sel) {
-    if (!sel || sel->tag != 2 || !sel->ptr || sel->len < 8 || sel->len > 32) {
-        return 0;
-    }
-    if (sel->len == 16 && memcmp(sel->ptr, "voxcord-overview", 16) == 0) return 1;
-    if (sel->len == 15 && memcmp(sel->ptr, "voxcord-plugins", 15) == 0) return 2;
-    if (sel->len == 14 && memcmp(sel->ptr, "voxcord-themes", 14) == 0) return 3;
-    return 0;
+static void voxcord_drop_noop(void *self_ptr) {
+    (void)self_ptr;
 }
 
-static void *hook_render_sections(void *div_ptr, SectionIterArgs *args) {
-    if (!args || !args->start || !args->end || args->end < args->start) {
-        return g_orig_render_sections(div_ptr, args);
-    }
-
-    g_last_sidebar_render_ms = now_ms();
-
-    // Observe currently selected PageKey and sync embedded WKWebView panel
-    int tab = detect_voxcord_tab(args->selected);
-    int prev = g_active_voxcord_tab;
+static void voxcord_row_clicked(void *self_ptr) {
+    VoxcordClickCtx *ctx = (VoxcordClickCtx *)self_ptr;
+    int tab = ctx ? ctx->tab_id : 1;
+    g_last_voxcord_click_ms = now_ms();
     g_active_voxcord_tab = tab;
-    if (tab != 0 && tab != prev) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [[VoxcordEmbeddedPanel shared] showTab:tab];
-        });
-    } else if (tab == 0 && prev != 0) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [[VoxcordEmbeddedPanel shared] hidePanel];
-        });
+
+    char buf[96];
+    snprintf(buf, sizeof(buf), "clicked Voxcord sidebar item (tab=%d)", tab);
+    voxcord_log(buf);
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[VoxcordEmbeddedPanel shared] showTab:tab];
+    });
+}
+
+// Rust dyn Fn vtable: [drop_in_place, size (0 => no dealloc!), align, call_once, call_mut, call]
+static const uintptr_t g_voxcord_click_vtable[6] = {
+    (uintptr_t)voxcord_drop_noop,
+    (uintptr_t)0,
+    (uintptr_t)8,
+    (uintptr_t)voxcord_row_clicked,
+    (uintptr_t)voxcord_row_clicked,
+    (uintptr_t)voxcord_row_clicked,
+};
+
+// ---- Hooked Vec<SidebarListEntry>::push ----
+
+static PhoenixSidebarEntry make_separator_entry(void) {
+    PhoenixSidebarEntry e;
+    memset(&e, 0, sizeof(e));
+    uint32_t tag = 7;
+    memcpy(&e.raw[0], &tag, sizeof(tag));
+    return e;
+}
+
+static PhoenixSidebarEntry make_heading_entry(const char *title) {
+    PhoenixSidebarEntry e;
+    memset(&e, 0, sizeof(e));
+    uint32_t tag = 2;
+    memcpy(&e.raw[0], &tag, sizeof(tag));
+    PhoenixSharedString ss = make_inline_shared_string(title);
+    memcpy(&e.raw[8], &ss, sizeof(ss));
+    return e;
+}
+
+static PhoenixSidebarEntry make_voxcord_row(
+    const PhoenixSidebarEntry *logout_template,
+    const char *id_str,
+    const char *label_str,
+    int tab_id,
+    uint16_t icon
+) {
+    // Copy exact layout from logout_template so any auxiliary fields (+0x70..0x90) stay valid,
+    // then replace every owned field with zero-allocation inline strings & our static vtable.
+    PhoenixSidebarEntry e;
+    memcpy(&e, logout_template, sizeof(e));
+
+    uint32_t tag = 0;
+    memcpy(&e.raw[0], &tag, sizeof(tag));
+
+    PhoenixSharedString id = make_inline_shared_string(id_str);
+    memcpy(&e.raw[8], &id, sizeof(id));
+
+    PhoenixSharedString label = make_inline_shared_string(label_str);
+    memcpy(&e.raw[32], &label, sizeof(label));
+
+    // badge = None (0xff)
+    memset(&e.raw[56], 0, 24);
+    e.raw[56] = 0xff;
+
+    // Box<dyn Fn> { data_ptr, vtable_ptr } at +0x50, +0x58
+    void *data_ptr = (void *)&g_click_ctxs[tab_id - 1];
+    const void *vtable_ptr = (const void *)g_voxcord_click_vtable;
+    memcpy(&e.raw[0x50], &data_ptr, sizeof(data_ptr));
+    memcpy(&e.raw[0x58], &vtable_ptr, sizeof(vtable_ptr));
+
+    // icon (+0xa0), is_selected (+0xa2), is_danger (+0xa3)
+    memcpy(&e.raw[0xa0], &icon, sizeof(icon));
+    e.raw[0xa2] = (g_active_voxcord_tab == tab_id) ? 1 : 0;
+    e.raw[0xa3] = 0;
+    return e;
+}
+
+static void hook_push_entry(void *vec, PhoenixSidebarEntry *entry) {
+    if (g_in_hook || !entry) {
+        g_orig_push_entry(vec, entry);
+        return;
     }
 
-    size_t byte_len = (size_t)((const uint8_t *)args->end - (const uint8_t *)args->start);
-    size_t count = byte_len / sizeof(PhoenixSection);
-    if (count == 0 || count > 30 || (byte_len % sizeof(PhoenixSection)) != 0) {
-        return g_orig_render_sections(div_ptr, args);
+    uint32_t tag = 0;
+    memcpy(&tag, &entry->raw[0], sizeof(tag));
+
+    if (tag == 0) {
+        // Borrow a normal row's valid icon ID (first non-logout row)
+        if (!shared_string_equals(&entry->raw[8], "us-logout")) {
+            uint16_t row_icon = 0;
+            memcpy(&row_icon, &entry->raw[0xa0], sizeof(row_icon));
+            if (row_icon != 0 && g_borrowed_icon == 0xa2) {
+                g_borrowed_icon = row_icon;
+            }
+            g_orig_push_entry(vec, entry);
+            return;
+        }
+
+        // Right before "Log Out", inject the native VOXCORD category!
+        g_in_hook = true;
+        uint16_t icon = g_borrowed_icon;
+
+        PhoenixSidebarEntry sep1 = make_separator_entry();
+        PhoenixSidebarEntry hdr  = make_heading_entry("VOXCORD");
+        PhoenixSidebarEntry row1 = make_voxcord_row(entry, "voxcord-overview", "Voxcord", 1, icon);
+        PhoenixSidebarEntry row2 = make_voxcord_row(entry, "voxcord-plugins",  "Plugins", 2, icon);
+        PhoenixSidebarEntry row3 = make_voxcord_row(entry, "voxcord-themes",   "Themes",  3, icon);
+        PhoenixSidebarEntry sep2 = make_separator_entry();
+
+        g_orig_push_entry(vec, &sep1);
+        g_orig_push_entry(vec, &hdr);
+        g_orig_push_entry(vec, &row1);
+        g_orig_push_entry(vec, &row2);
+        g_orig_push_entry(vec, &row3);
+        g_orig_push_entry(vec, &sep2);
+        g_in_hook = false;
+
+        if (!g_logged_inject) {
+            g_logged_inject = true;
+            voxcord_log("injected native VOXCORD category (Voxcord, Plugins, Themes) above Log Out");
+        }
     }
 
-    init_voxcord_section(args->start, count);
-
-    // Stack-allocated copy of original sections + 1 appended VOXCORD section.
-    // Original heap Vec<Section> is NEVER modified or reallocated!
-    PhoenixSection patched[32];
-    memcpy(patched, args->start, count * sizeof(PhoenixSection));
-    patched[count] = g_voxcord_section;
-
-    size_t new_last_idx = count;
-    SectionIterArgs local_args = *args;
-    local_args.start = &patched[0];
-    local_args.end = &patched[count + 1];
-    local_args.last_idx_ptr = &new_last_idx;
-
-    return g_orig_render_sections(div_ptr, &local_args);
+    g_orig_push_entry(vec, entry);
 }
 
 // ---- Safe Apple Silicon ARM64 16-Byte Trampoline Installer ----
@@ -410,13 +437,13 @@ static void *hook_render_sections(void *div_ptr, SectionIterArgs *args) {
 static bool install_arm64_hook(void *target_addr, void *replacement_fn, void **out_trampoline) {
     uint32_t *insns = (uint32_t *)target_addr;
 
-    // Verify expected prologue of render_sections_iter before touching a single byte:
-    //   sub sp, sp, #0xc0             (0xd10303ff)
-    //   stp x28, x27, [sp, #0x60]     (0xa9066ffc)
-    //   stp x26, x25, [sp, #0x70]     (0xa90767fa)
-    //   stp x24, x23, [sp, #0x80]     (0xa9085ff8)
-    if (insns[0] != 0xd10303ff || insns[1] != 0xa9066ffc ||
-        insns[2] != 0xa90767fa || insns[3] != 0xa9085ff8) {
+    // Verify expected prologue of Vec<SidebarListEntry>::push before touching a single byte:
+    //   stp x22, x21, [sp, #-0x30]!   (0xa9bd57f6)
+    //   stp x20, x19, [sp, #0x10]     (0xa9014ff4)
+    //   stp x29, x30, [sp, #0x20]     (0xa9027bfd)
+    //   add x29, sp, #0x20            (0x910083fd)
+    if (insns[0] != 0xa9bd57f6 || insns[1] != 0xa9014ff4 ||
+        insns[2] != 0xa9027bfd || insns[3] != 0x910083fd) {
         char buf[160];
         snprintf(buf, sizeof(buf),
                  "prologue mismatch at %p (%08x %08x %08x %08x) — skipping hook safely",
@@ -425,7 +452,6 @@ static bool install_arm64_hook(void *target_addr, void *replacement_fn, void **o
         return false;
     }
 
-    // 1. Allocate RW page, write 4 original instructions + absolute jump back to target+16
     size_t page_size = (size_t)sysconf(_SC_PAGESIZE);
     void *tramp = mmap(NULL, page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (tramp == MAP_FAILED) {
@@ -450,7 +476,6 @@ static bool install_arm64_hook(void *target_addr, void *replacement_fn, void **o
     }
     sys_icache_invalidate(tramp, 32);
 
-    // 2. Patch target_addr (16 bytes) via Mach VM_PROT_COPY -> write -> RX
     uintptr_t page_start = (uintptr_t)target_addr & ~(page_size - 1);
     size_t protect_len = ((uintptr_t)target_addr + 16 > page_start + page_size) ? (page_size * 2) : page_size;
 
@@ -496,7 +521,6 @@ static bool install_arm64_hook(void *target_addr, void *replacement_fn, void **o
 
 __attribute__((constructor))
 static void voxcord_native_init(void) {
-    // 1. Skip helper / crash-handler subprocesses
     uint32_t path_len = 0;
     _NSGetExecutablePath(NULL, &path_len);
     char *exe_path = (char *)calloc(1, path_len + 1);
@@ -512,18 +536,17 @@ static void voxcord_native_init(void) {
         free(exe_path);
     }
 
-    // 2. Skip first pass before Phoenix self-execve with jemalloc/malloc env (Exp 0.2)
+    // Skip first pass before Phoenix self-execve with malloc env (Exp 0.2)
     if (getenv("DISCORD_DESKTOP_MALLOC_REEXEC") == NULL) {
         return;
     }
 
-    // 3. Configure Companion UI URL & target RVA
     const char *ui_url = getenv("VOXCORD_UI_URL");
     if (ui_url && ui_url[0] != '\0') {
         snprintf(g_ui_base_url, sizeof(g_ui_base_url), "%s", ui_url);
     }
 
-    uint64_t rva = 0x4002c8cULL;
+    uint64_t rva = 0x3381c4ULL;
     const char *rva_env = getenv("VOXCORD_SETTINGS_RVA");
     if (rva_env && rva_env[0] != '\0') {
         uint64_t parsed = strtoull(rva_env, NULL, 0);
@@ -538,11 +561,11 @@ static void voxcord_native_init(void) {
     void *target = (void *)((uintptr_t)hdr + (uintptr_t)rva);
 
     void *tramp = NULL;
-    if (install_arm64_hook(target, (void *)hook_render_sections, &tramp)) {
-        g_orig_render_sections = (RenderSectionsFn)tramp;
+    if (install_arm64_hook(target, (void *)hook_push_entry, &tramp)) {
+        g_orig_push_entry = (PushEntryFn)tramp;
         char buf[160];
         snprintf(buf, sizeof(buf),
-                 "installed Voxcord Settings sidebar hook at %p (rva=0x%llx, ui=%s)",
+                 "installed live Settings sidebar push hook at %p (rva=0x%llx, ui=%s)",
                  target, (unsigned long long)rva, g_ui_base_url);
         voxcord_log(buf);
     }

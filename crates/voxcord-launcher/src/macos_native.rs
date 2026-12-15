@@ -18,11 +18,11 @@ const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_LOAD_DYLIB: u32 = 0x0C;
 
-/// Expected 4-instruction ARM64 prologue of `render_sections_iter`.
-const EXPECTED_PROLOGUE: [u32; 4] = [0xd103_03ff, 0xa906_6ffc, 0xa907_67fa, 0xa908_5ff8];
+/// Expected 4-instruction ARM64 prologue of live `Vec<SidebarListEntry>::push`.
+const EXPECTED_PROLOGUE: [u32; 4] = [0xa9bd_57f6, 0xa901_4ff4, 0xa902_7bfd, 0x9100_83fd];
 
-/// Dynamically resolves the RVA of Phoenix's User Settings `render_sections_iter` function
-/// by locating `"us-sections"` -> ARM64 `ADRP+ADD` XRef -> `BL` call -> prologue check.
+/// Dynamically resolves the RVA of Phoenix's live User Settings `Vec<SidebarListEntry>::push`
+/// by locating `"us-logout"` -> ARM64 `ADRP+ADD` XRef -> `BL` push thunk -> `B` target -> prologue check.
 pub fn find_render_sections_rva(binary: &[u8]) -> Option<u64> {
     if binary.len() < 64 || read_u32(binary, 0) != MH_MAGIC_64 {
         return None;
@@ -68,23 +68,35 @@ pub fn find_render_sections_rva(binary: &[u8]) -> Option<u64> {
     }
 
     let (text_va, text_size, text_off) = text_sect?;
-    let needle = b"us-sections";
-    let str_foff = binary.windows(needle.len()).position(|w| w == needle)?;
-    let str_va = sections.iter().find_map(|&(addr, size, foff)| {
-        if str_foff >= foff && (str_foff - foff) < size as usize {
-            Some(addr + (str_foff - foff) as u64)
-        } else {
-            None
+    let needle = b"us-logout";
+    let mut str_vas = Vec::new();
+    let mut search = 0usize;
+    while let Some(rel) = binary[search..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+    {
+        let foff = search + rel;
+        if let Some(va) = sections.iter().find_map(|&(addr, size, s_foff)| {
+            if foff >= s_foff && (foff - s_foff) < size as usize {
+                Some(addr + (foff - s_foff) as u64)
+            } else {
+                None
+            }
+        }) {
+            str_vas.push(va);
         }
-    })?;
-    let target_page = str_va & !0xFFF;
+        search = foff + needle.len();
+    }
+    if str_vas.is_empty() {
+        return None;
+    }
 
     let insn_count = (text_size as usize) / 4;
     if text_off + insn_count * 4 > binary.len() {
         return None;
     }
 
-    // Find ADRP+ADD XRef to "us-sections", then check subsequent BL targets for the prologue.
+    // Find ADRP+ADD XRef to "us-logout", then inspect subsequent BL targets (direct or 1-hop B thunk).
     for i in 0..insn_count {
         let insn = read_u32(binary, text_off + i * 4);
         if (insn & 0x9F00_0000) != 0x9000_0000 {
@@ -99,7 +111,7 @@ pub fn find_render_sections_rva(binary: &[u8]) -> Option<u64> {
             imm_raw as i64
         };
         let page = ((pc & !0xFFF) as i64 + (imm << 12)) as u64;
-        if page != target_page {
+        if !str_vas.iter().any(|&va| (va & !0xFFF) == page) {
             continue;
         }
         for j in 1..16 {
@@ -109,32 +121,67 @@ pub fn find_render_sections_rva(binary: &[u8]) -> Option<u64> {
             let i2 = read_u32(binary, text_off + (i + j) * 4);
             if (i2 & 0xFFC0_0000) == 0x9100_0000 && ((i2 >> 5) & 0x1F) == rd {
                 let full = page + ((i2 >> 10) & 0xFFF) as u64;
-                if full == str_va {
-                    // Scan forward up to 48 instructions for the BL to render_sections_iter
-                    for k in (j + 1)..48 {
+                if str_vas.contains(&full) {
+                    for k in (j + 1)..24 {
                         if i + k >= insn_count {
                             break;
                         }
                         let i3 = read_u32(binary, text_off + (i + k) * 4);
                         if (i3 & 0xFC00_0000) == 0x9400_0000 {
                             let bl_pc = text_va + ((i + k) as u64) * 4;
-                            let imm26_raw = i3 & 0x03FF_FFFF;
-                            let imm26 = if (imm26_raw & (1 << 25)) != 0 {
-                                (imm26_raw as i64) - (1i64 << 26)
-                            } else {
-                                imm26_raw as i64
-                            };
-                            let target_va = (bl_pc as i64 + (imm26 << 2)) as u64;
-                            if target_va >= text_va && target_va + 16 <= text_va + text_size {
-                                let tgt_off = text_off + (target_va - text_va) as usize;
-                                if matches_prologue(binary, tgt_off) {
-                                    return Some(target_va - text_base);
-                                }
+                            let target_va = decode_branch26(bl_pc, i3);
+                            if let Some(rva) = check_direct_or_thunk(
+                                binary, text_base, text_va, text_size, text_off, target_va,
+                            ) {
+                                return Some(rva);
                             }
                         }
                     }
                 }
             }
+        }
+    }
+    None
+}
+
+fn decode_branch26(pc: u64, insn: u32) -> u64 {
+    let imm26_raw = insn & 0x03FF_FFFF;
+    let imm26 = if (imm26_raw & (1 << 25)) != 0 {
+        (imm26_raw as i64) - (1i64 << 26)
+    } else {
+        imm26_raw as i64
+    };
+    (pc as i64 + (imm26 << 2)) as u64
+}
+
+fn check_direct_or_thunk(
+    binary: &[u8],
+    text_base: u64,
+    text_va: u64,
+    text_size: u64,
+    text_off: usize,
+    va: u64,
+) -> Option<u64> {
+    if va < text_va || va + 24 > text_va + text_size {
+        return None;
+    }
+    let off = text_off + (va - text_va) as usize;
+    if matches_prologue(binary, off) {
+        return Some(va - text_base);
+    }
+    // Check tiny 1..6 instruction push thunk ending in an unconditional B (`0x14000000..0x17ffffff`)
+    for step in 0..6 {
+        let insn = read_u32(binary, off + step * 4);
+        if (insn & 0xFC00_0000) == 0x1400_0000 {
+            let b_pc = va + (step as u64) * 4;
+            let dst = decode_branch26(b_pc, insn);
+            if dst >= text_va && dst + 16 <= text_va + text_size {
+                let dst_off = text_off + (dst - text_va) as usize;
+                if matches_prologue(binary, dst_off) {
+                    return Some(dst - text_base);
+                }
+            }
+            break;
         }
     }
     None
