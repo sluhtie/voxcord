@@ -8,8 +8,8 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-6366F1?style=for-the-badge" alt="License: GPL-3.0"></a>
+  <a href="https://github.com/sluhtie/voxcord/actions/workflows/docs-check.yml"><img src="https://img.shields.io/github/actions/workflow/status/sluhtie/voxcord/docs-check.yml?branch=main&style=for-the-badge&label=Docs%20%26%20Hygiene" alt="Docs & Hygiene CI"></a>
   <img src="https://img.shields.io/badge/Status-Phase%200%20%E2%80%94%20Architecture%20%26%20Recon-FF6B4A?style=for-the-badge" alt="Status: Phase 0">
-  <img src="https://img.shields.io/badge/Target-Discord%20Phoenix-8B5CF6?style=for-the-badge" alt="Target: Discord Phoenix">
   <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows-1E293B?style=for-the-badge" alt="Platforms: macOS | Windows">
   <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20TypeScript-0F172A?style=for-the-badge" alt="Built with Rust + TypeScript">
 </p>

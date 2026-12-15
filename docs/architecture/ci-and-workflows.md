@@ -1,18 +1,18 @@
 # Planned CI/CD & Automation Workflows (GitHub Actions)
 
-> **Status:** Planning document (Phase 0). Workflow files under `.github/workflows/` will be enabled incrementally starting in Phase 1 once the Cargo workspace and SDK are in place.
+> **Status:** `docs-check.yml` is active on `main` and pull requests. Remaining workflows under `.github/workflows/` will be enabled incrementally starting in Phase 1 once the Cargo workspace and SDK are in place.
 
 ---
 
-## 1. Planned Workflow Overview
+## 1. Workflow Overview
 
-| Workflow File | Trigger | Purpose | Rollout |
-|---|---|---|---|
-| `docs-check.yml` | Push / PR on `docs/**`, `README.md` | Markdown linting & broken internal link verification | Phase 0 / 1 |
-| `ci.yml` | Push / PR on `main` | Rust build, `clippy`, `rustfmt`, unit & `voxcord-mock-discord` tests on **macOS ARM64** & **Windows x64** (+ Linux); TypeScript typecheck for `sdk/` & `plugins/` | Phase 1 |
-| `security-audit.yml` | Weekly + PR on `Cargo.lock` / `package-lock.json` | `cargo-audit`, `cargo-deny` (GPL-3.0 license compliance), secret scanning, guard against accidentally committed Discord binaries | Phase 1 |
-| `release.yml` | Git tag `v*` | Cross-platform release builds (macOS ARM64 `.dmg`/`.tar.gz`, Windows x64 `.zip`/installer, Linux `.tar.gz`), SHA-256 checksums & GitHub Releases | Phase 1 / 2 |
-| `offset-pipeline.yml` | Scheduled (every 6–12h) + manual | Checks for new Phoenix builds (Stable/PTB/Canary), runs `tools/sigscan`, validates unique hits, signs `offsets.json` via **Ed25519** (protected environment secret), and publishes updates | Phase 4 |
+| Workflow File | Status | Trigger | Purpose | Rollout |
+|---|---|---|---|---|
+| `docs-check.yml` | **Active** | Push / PR on `main` | Local Markdown link & asset verification, `.github/` YAML validation, proprietary binary & oversized blob guard | Phase 0 |
+| `ci.yml` | Planned | Push / PR on `main` | Rust build, `clippy`, `rustfmt`, unit & `voxcord-mock-discord` tests on **macOS ARM64** & **Windows x64** (+ Linux); TypeScript typecheck for `sdk/` & `plugins/` | Phase 1 |
+| `security-audit.yml` | Planned | Weekly + PR on `Cargo.lock` / `package-lock.json` | `cargo-audit`, `cargo-deny` (GPL-3.0 license compliance), secret scanning, redaction gate | Phase 1 |
+| `release.yml` | Planned | Git tag `v*` | Cross-platform release builds (macOS ARM64 `.dmg`/`.tar.gz`, Windows x64 `.zip`/installer, Linux `.tar.gz`), SHA-256 checksums & GitHub Releases | Phase 1 / 2 |
+| `offset-pipeline.yml` | Planned | Scheduled (every 6–12h) + manual | Checks for new Phoenix builds (Stable/PTB/Canary), runs `tools/sigscan`, validates unique hits, signs `offsets.json` via **Ed25519** (protected environment secret), and publishes updates | Phase 4 |
 
 ---
 

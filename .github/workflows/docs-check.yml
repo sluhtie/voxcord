@@ -1,0 +1,101 @@
+name: Docs & Repo Hygiene
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs-and-hygiene:
+    name: Docs, Links & Binary Guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify local Markdown links & asset references
+        run: |
+          python3 - <<'EOF'
+          import pathlib, re, sys
+
+          root = pathlib.Path(".")
+          md_files = sorted(
+              p for p in root.rglob("*.md") if ".git" not in p.parts
+          )
+          link_re = re.compile(r'\[[^\]]*\]\(([^)]+)\)|href="([^"]+)"|src="([^"]+)"')
+          broken = []
+
+          for md in md_files:
+              text = md.read_text(encoding="utf-8")
+              for m in link_re.finditer(text):
+                  target = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+                  if not target or target.startswith(("http://", "https://", "mailto:", "#")):
+                      continue
+                  target_path = target.split("#", 1)[0]
+                  if not target_path:
+                      continue
+                  resolved = (md.parent / target_path).resolve()
+                  if not resolved.exists():
+                      broken.append((str(md), target))
+
+          print(f"Checked {len(md_files)} Markdown files.")
+          if broken:
+              print("::error::Broken local links found:")
+              for src, dst in broken:
+                  print(f"  {src} -> {dst}")
+              sys.exit(1)
+          print("All local links and asset references are valid.")
+          EOF
+
+      - name: Validate GitHub YAML files
+        run: |
+          python3 - <<'EOF'
+          import pathlib, sys, yaml
+
+          yml_files = sorted(pathlib.Path(".github").rglob("*.yml"))
+          for path in yml_files:
+              try:
+                  yaml.safe_load(path.read_text(encoding="utf-8"))
+              except Exception as exc:
+                  print(f"::error file={path}::Invalid YAML: {exc}")
+                  sys.exit(1)
+          print(f"Validated {len(yml_files)} YAML files under .github/.")
+          EOF
+
+      - name: Guard against proprietary binaries & oversized blobs
+        run: |
+          python3 - <<'EOF'
+          import pathlib, subprocess, sys
+
+          forbidden_exts = {
+              ".exe", ".dll", ".dylib", ".so", ".dmg", ".asar", ".pkg", ".msi", ".app"
+          }
+          max_bytes = 2 * 1024 * 1024  # 2 MiB
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          violations = []
+
+          for rel in tracked:
+              p = pathlib.Path(rel)
+              if any(part.endswith(".app") for part in p.parts) or p.suffix.lower() in forbidden_exts:
+                  violations.append(f"Forbidden binary/bundle artifact: {rel}")
+              elif p.exists() and p.stat().st_size > max_bytes:
+                  size_mb = p.stat().st_size / (1024 * 1024)
+                  violations.append(f"File exceeds 2 MiB limit ({size_mb:.2f} MiB): {rel}")
+
+          print(f"Scanned {len(tracked)} tracked files.")
+          if violations:
+              for v in violations:
+                  print(f"::error::{v}")
+              sys.exit(1)
+          print("No forbidden binaries or oversized blobs detected.")
+          EOF
