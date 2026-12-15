@@ -158,9 +158,10 @@
     color: var(--dc-text-2);
     font-family: "gg sans", "ABC Ginto Normal", "Noto Sans", -apple-system,
                  BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, sans-serif;
-    /* Body is the fixed-height scroll container (so body::-webkit-scrollbar below styles the
-       real scrollbar — a min-height body would grow and let the viewport scroll instead). */
+    /* Fixed-height flex column: header bar on top, the scrolling content below it — so the
+       scrollbar lives in the content area and starts BELOW the header divider (like Discord). */
     height: 100vh; box-sizing: border-box;
+    display: flex; flex-direction: column; overflow: hidden;
     /* Native app feel: no webpage text-selection or caret on labels/controls */
     -webkit-user-select: none; user-select: none; cursor: default;
   }
@@ -169,11 +170,39 @@
   }
   body.embedded .embed-bar .pill { display: none; }
   body.embedded header { display: none; }
+  /* main is the scroll area (full width so the scrollbar sits at the panel's right edge); the
+     inner .embed-content caps the text width and holds the padding. */
   body.embedded main {
-    margin: 0; padding: 60px 40px 80px; max-width: 740px;
-    display: block;
+    flex: 1 1 auto; min-height: 0; overflow-y: scroll; overflow-x: hidden;
+    margin: 0; padding: 0; max-width: none; display: block;
+  }
+  body.embedded .embed-content {
+    max-width: 740px; padding: 24px 41px 80px; box-sizing: border-box;
   }
   body.embedded .embed-hidden { display: none !important; }
+
+  /* Discord-style settings header bar: page title (left) + close "X" (right), pinned to the top of
+     the panel while content scrolls under it. Mirrors the native settings header. */
+  .embed-topbar { display: none; }
+  body.embedded .embed-topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-shrink: 0; z-index: 30;
+    height: 52px; padding: 0 12px 0 41px; box-sizing: border-box;
+    background: var(--dc-bg);
+    border-bottom: 1px solid var(--dc-divider);   /* the header/content divider line */
+  }
+  .embed-topbar-title {
+    font-size: 16px; font-weight: 600; color: var(--dc-text); letter-spacing: 0;
+  }
+  .embed-topbar-x {
+    width: 36px; height: 36px; flex-shrink: 0;
+    display: grid; place-items: center;
+    background: transparent; border: none; padding: 0; margin: 0;
+    color: var(--dc-faint); cursor: pointer; border-radius: 50%;
+    transition: color 0.15s;
+  }
+  .embed-topbar-x:hover { color: var(--dc-text); }
+  .embed-topbar-x svg { width: 22px; height: 22px; display: block; }
 
   /* Page title row (Voxcord / Plugins / Themes) */
   .embed-bar {
@@ -281,20 +310,19 @@
      transparent ~14px gutter that TAKES space at the content's right edge (not the fat light-grey
      macOS overlay bar WebKit shows by default). Styling ::-webkit-scrollbar also replaces the
      overlay bar with this legacy-style one, which is what Discord itself does. */
-  body.embedded { overflow-y: scroll; overflow-x: hidden; }
-  body.embedded::-webkit-scrollbar { width: 14px; height: 14px; }
-  body.embedded::-webkit-scrollbar-thumb {
+  body.embedded main::-webkit-scrollbar { width: 14px; height: 14px; }
+  body.embedded main::-webkit-scrollbar-thumb {
     background-color: var(--dc-scroll);
     border: 3px solid transparent;
     background-clip: padding-box;
     border-radius: 8px;
     min-height: 40px;
   }
-  body.embedded::-webkit-scrollbar-thumb:hover { background-color: var(--dc-scroll-hover); }
+  body.embedded main::-webkit-scrollbar-thumb:hover { background-color: var(--dc-scroll-hover); }
   /* Track paints the content background (not transparent) so the gutter blends seamlessly instead
      of revealing the host NSView's backing colour behind the transparent WebView. */
-  body.embedded::-webkit-scrollbar-track { background-color: var(--dc-bg); }
-  body.embedded::-webkit-scrollbar-corner { background-color: var(--dc-bg); border: none; }
+  body.embedded main::-webkit-scrollbar-track { background-color: var(--dc-bg); }
+  body.embedded main::-webkit-scrollbar-corner { background-color: var(--dc-bg); border: none; }
 </style>
 <!-- Injected by the UI server: overrides the embedded panel's --dc-* palette with the active
      Voxcord theme's colors so the panel matches the themed Discord it sits inside. Empty when
@@ -313,12 +341,14 @@
   <div id="status-pill" class="pill">Checking…</div>
 </header>
 
+<div class="embed-topbar">
+  <span id="embed-title" class="embed-topbar-title">Voxcord</span>
+  <button class="embed-topbar-x" title="Close" aria-label="Close settings" onclick="voxcordClose()">
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  </button>
+</div>
 <main>
-  <div class="embed-bar">
-    <h1 id="embed-title">Voxcord</h1>
-    <div id="embed-pill" class="pill">Active</div>
-  </div>
-
+ <div class="embed-content">
   <div class="stats" id="sec-overview">
     <div class="stat"><div class="label">NoTrack Blocked</div><div id="m-notrack" class="val emerald">—</div></div>
     <div class="stat"><div class="label">HTTP Intercepted</div><div id="m-http" class="val indigo">—</div></div>
@@ -353,6 +383,7 @@
     <div id="import-summary" class="muted" style="margin-top:8px"></div>
     <pre id="toml-output" style="display:none"></pre>
   </section>
+ </div>
 </main>
 
 <script>
@@ -377,6 +408,12 @@ function voxcordSetTab(tab) {
   document.getElementById("sec-importer").classList.toggle("embed-hidden", !showThemes);
 }
 window.voxcordSetTab = voxcordSetTab;
+
+function voxcordClose() {
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.voxcordClose)
+    window.webkit.messageHandlers.voxcordClose.postMessage(1);
+}
+window.voxcordClose = voxcordClose;
 
 if (IS_EMBEDDED) {
   document.body.classList.add("embedded");

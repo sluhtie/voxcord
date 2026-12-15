@@ -135,7 +135,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 
 // ---- Native Embedded WKWebView Panel Inside Discord's NSWindow ----
 
-@interface VoxcordEmbeddedPanel : NSObject
+@interface VoxcordEmbeddedPanel : NSObject <WKScriptMessageHandler>
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, strong) NSView *containerView;
 @property (nonatomic, weak) NSWindow *attachedWindow;
@@ -181,6 +181,10 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
 //   vMargin ≈ 0.095*H - 50  (≈66 at 1220, ≈45 at 1000, ≈34 at 880), clamped.
 #define VOX_CARD_VMARGIN_SLOPE 0.095
 #define VOX_CARD_VMARGIN_BASE 50.0
+// Card corner radius (the modal's rounded corners); we round our panel's right corners to match.
+// Note: Discord's native settings header keeps showing the last *real* page title ("Account") for
+// our injected category, so the panel draws its own matching header bar (title + X) instead.
+#define VOX_CARD_RADIUS 8.0
 
 @implementation VoxcordEmbeddedPanel
 
@@ -536,11 +540,20 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
         // (same #1a1b1e the embedded page paints) and sit flush — no rounded card,
         // so it reads as Discord's own settings pane, not a floating overlay.
         self.containerView.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.102 green:0.106 blue:0.118 alpha:1.0] CGColor];
-        self.containerView.layer.cornerRadius = 0.0;
+        // Round the RIGHT corners (top-right + bottom-right) to match the modal card's rounded
+        // corners there; the left edge is flush against the sidebar so those corners stay square.
+        // (NSView layer coords: min-Y = bottom, max-Y = top, max-X = right.)
+        self.containerView.layer.cornerRadius = VOX_CARD_RADIUS;
+        self.containerView.layer.maskedCorners = kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner;
         self.containerView.layer.masksToBounds = YES;
         self.containerView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 
         WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+        // Bridge so our header-bar "X" can close Discord's settings (there is no AppKit window for
+        // the GPUI modal, so we synthesise an Escape key — what Discord's own X does).
+        WKUserContentController *ucc = [[WKUserContentController alloc] init];
+        [ucc addScriptMessageHandler:self name:@"voxcordClose"];
+        cfg.userContentController = ucc;
         self.webView = [[WKWebView alloc] initWithFrame:self.containerView.bounds configuration:cfg];
         self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [self.webView setValue:@NO forKey:@"drawsBackground"];
@@ -601,7 +614,7 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     CGFloat x = leftX;
     CGFloat y = yBottom;
     CGFloat w = MAX(240.0, cardRight - leftX);
-    CGFloat h = MAX(240.0, cardH);
+    CGFloat h = MAX(240.0, cardH);                     // panel owns the whole content pane incl. header
 
     NSRect target = NSMakeRect(x, y, w, h);
     self.lastPanelFrame = target;
@@ -653,6 +666,43 @@ static bool shared_string_equals(const uint8_t *ss, const char *lit) {
     if (self.containerView) {
         self.containerView.hidden = YES;
     }
+}
+
+// Header-bar "X" clicked in the embedded page -> close Discord's settings (hide our panel and
+// send Escape, which is exactly what Discord's native close button does).
+- (void)userContentController:(WKUserContentController *)ucc
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)ucc;
+    if (![message.name isEqualToString:@"voxcordClose"]) return;
+    NSWindow *win = self.attachedWindow ?: [NSApp keyWindow] ?: [NSApp mainWindow];
+    g_active_voxcord_tab = 0;
+    [self hidePanel];
+    // The webview holds first-responder after the click and would swallow the Escape; hand focus
+    // back to Discord's own content view so its GPUI settings handler receives it and closes.
+    BOOL fr = (win && win.contentView) ? [win makeFirstResponder:win.contentView] : NO;
+    char lb[96];
+    snprintf(lb, sizeof(lb), "header-bar X -> close settings (firstResponder=%d)", (int)fr);
+    voxcord_log(lb);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+        NSWindow *w = self.attachedWindow ?: [NSApp keyWindow] ?: [NSApp mainWindow];
+        NSInteger wn = w ? w.windowNumber : 0;
+        NSTimeInterval ts = [[NSProcessInfo processInfo] systemUptime];
+        // (1) Direct AppKit key event to the window's responder chain.
+        NSEvent *d = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                     modifierFlags:0 timestamp:ts windowNumber:wn context:nil
+                     characters:@"\033" charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:53];
+        NSEvent *u = [NSEvent keyEventWithType:NSEventTypeKeyUp location:NSZeroPoint
+                     modifierFlags:0 timestamp:ts windowNumber:wn context:nil
+                     characters:@"\033" charactersIgnoringModifiers:@"\033" isARepeat:NO keyCode:53];
+        if (w && d) [w sendEvent:d];
+        if (w && u) [w sendEvent:u];
+        // (2) HID-level key post (in case GPUI reads events below the AppKit responder chain).
+        CGEventRef cd = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)53, true);
+        CGEventRef cu = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)53, false);
+        if (cd) { CGEventPost(kCGHIDEventTap, cd); CFRelease(cd); }
+        if (cu) { CGEventPost(kCGHIDEventTap, cu); CFRelease(cu); }
+    });
 }
 
 @end
