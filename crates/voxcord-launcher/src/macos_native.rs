@@ -383,6 +383,177 @@ pub fn find_placeholder_render_rva(binary: &[u8]) -> Option<u64> {
         .map(|(&f, _)| f - image_base)
 }
 
+/// Parses `(image_base, (text_va, text_size, text_off), sorted function starts)` from a Mach-O.
+#[allow(clippy::type_complexity)]
+fn parse_text_and_funcstarts(binary: &[u8]) -> Option<(u64, (u64, u64, usize), Vec<u64>)> {
+    if binary.len() < 64 || read_u32(binary, 0) != MH_MAGIC_64 {
+        return None;
+    }
+    let ncmds = read_u32(binary, 16) as usize;
+    let mut off = 32usize;
+    let mut image_base = 0u64;
+    let mut text_sect: Option<(u64, u64, usize)> = None;
+    let mut fs: Option<(usize, usize)> = None;
+    for _ in 0..ncmds {
+        if off + 8 > binary.len() {
+            break;
+        }
+        let cmd = read_u32(binary, off);
+        let cmdsize = read_u32(binary, off + 4) as usize;
+        if cmdsize == 0 {
+            break;
+        }
+        if cmd == LC_SEGMENT_64 && off + 72 <= binary.len() {
+            let segname = &binary[off + 8..off + 24];
+            if segname.starts_with(b"__TEXT\0") {
+                image_base = read_u64(binary, off + 24);
+            }
+            let nsects = read_u32(binary, off + 64) as usize;
+            let mut soff = off + 72;
+            for _ in 0..nsects {
+                if soff + 80 > binary.len() {
+                    break;
+                }
+                let sname = &binary[soff..soff + 16];
+                let sseg = &binary[soff + 16..soff + 32];
+                if sseg.starts_with(b"__TEXT\0") && sname.starts_with(b"__text\0") {
+                    text_sect = Some((
+                        read_u64(binary, soff + 32),
+                        read_u64(binary, soff + 40),
+                        read_u32(binary, soff + 48) as usize,
+                    ));
+                }
+                soff += 80;
+            }
+        } else if cmd == LC_FUNCTION_STARTS && off + 16 <= binary.len() {
+            fs = Some((
+                read_u32(binary, off + 8) as usize,
+                read_u32(binary, off + 12) as usize,
+            ));
+        }
+        off += cmdsize;
+    }
+    let text = text_sect?;
+    let (fs_off, fs_size) = fs?;
+    if fs_off + fs_size > binary.len() {
+        return None;
+    }
+    let mut starts = Vec::new();
+    let mut addr = image_base;
+    let mut p = fs_off;
+    let end = fs_off + fs_size;
+    while p < end {
+        let mut shift = 0u32;
+        let mut val = 0u64;
+        loop {
+            if p >= end {
+                break;
+            }
+            let b = binary[p];
+            p += 1;
+            val |= ((b & 0x7F) as u64) << shift;
+            if b & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+            if shift >= 64 {
+                break;
+            }
+        }
+        if val == 0 && !starts.is_empty() {
+            break;
+        }
+        addr = addr.wrapping_add(val);
+        starts.push(addr);
+    }
+    if starts.is_empty() {
+        return None;
+    }
+    Some((image_base, text, starts))
+}
+
+/// Dynamically resolves the RVA of Phoenix's user-settings content **page selector**
+/// (`ldrb w8,[x0,#0x18]; …` returning the page discriminant). Found as the function that the
+/// settings content dispatchers (direct callers of the placeholder render) call whose first
+/// instruction is exactly `ldrb w8, [x0, #0x18]` (`0x39406008`). Phase 3b, Milestone A.
+///
+/// Returns the RVA relative to the Mach-O image base.
+pub fn find_page_selector_rva(binary: &[u8]) -> Option<u64> {
+    let (image_base, (text_va, text_size, text_off), starts) = parse_text_and_funcstarts(binary)?;
+    let placeholder_va = image_base + find_placeholder_render_rva(binary)?;
+    let insn_count = (text_size as usize) / 4;
+    if text_off + insn_count * 4 > binary.len() {
+        return None;
+    }
+
+    let func_of = |va: u64| -> Option<u64> {
+        match starts.binary_search(&va) {
+            Ok(_) => Some(va),
+            Err(0) => None,
+            Err(idx) => Some(starts[idx - 1]),
+        }
+    };
+    // End of the function starting at `fstart`.
+    let func_end = |fstart: u64| -> u64 {
+        match starts.binary_search(&fstart) {
+            Ok(idx) if idx + 1 < starts.len() => starts[idx + 1],
+            _ => text_va + text_size,
+        }
+    };
+    let branch_target = |pc: u64, insn: u32| -> u64 {
+        let imm_raw = insn & 0x03FF_FFFF;
+        let imm = if (imm_raw & (1 << 25)) != 0 {
+            (imm_raw as i64) - (1i64 << 26)
+        } else {
+            imm_raw as i64
+        };
+        (pc as i64 + (imm << 2)) as u64
+    };
+
+    // 1. Dispatcher functions = those with a direct B/BL to the placeholder render.
+    let mut dispatchers: Vec<u64> = Vec::new();
+    for i in 0..insn_count {
+        let insn = read_u32(binary, text_off + i * 4);
+        if (insn & 0x7C00_0000) != 0x1400_0000 {
+            continue; // not B/BL (imm26 branch)
+        }
+        let pc = text_va + (i as u64) * 4;
+        if branch_target(pc, insn) == placeholder_va {
+            if let Some(f) = func_of(pc) {
+                if !dispatchers.contains(&f) {
+                    dispatchers.push(f);
+                }
+            }
+        }
+    }
+    if dispatchers.is_empty() {
+        return None;
+    }
+
+    // 2. Within each dispatcher, find a BL target whose first insn is `ldrb w8,[x0,#0x18]`.
+    const LDRB_W8_X0_0X18: u32 = 0x3940_6008;
+    for &disp in &dispatchers {
+        let start_i = ((disp - text_va) / 4) as usize;
+        let end_i = ((func_end(disp) - text_va) / 4) as usize;
+        for i in start_i..end_i.min(insn_count) {
+            let insn = read_u32(binary, text_off + i * 4);
+            if (insn & 0xFC00_0000) != 0x9400_0000 {
+                continue; // not BL
+            }
+            let pc = text_va + (i as u64) * 4;
+            let target = branch_target(pc, insn);
+            if target < text_va || target + 4 > text_va + text_size {
+                continue;
+            }
+            let t_off = text_off + (target - text_va) as usize;
+            if read_u32(binary, t_off) == LDRB_W8_X0_0X18 {
+                return Some(target - image_base);
+            }
+        }
+    }
+    None
+}
+
 /// Injects an `LC_LOAD_DYLIB` load command for `@loader_path/libvoxcord_settings.dylib`
 /// into the Mach-O header padding of the cloned binary (idempotent; zero offset shift).
 pub fn inject_lc_load_dylib(binary: &mut [u8]) -> Result<bool> {

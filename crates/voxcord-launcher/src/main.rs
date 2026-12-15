@@ -829,6 +829,24 @@ fn apply_mana_theme_to_clone(
                         );
                     }
                 }
+                // Phase 3b: resolve the content page selector (lets us route our panels to
+                // the placeholder render on click). Best-effort.
+                match macos_native::find_page_selector_rva(&bytes) {
+                    Some(sel_rva) => {
+                        let _ = fs::write(
+                            paths.themed_clone_dir.join("selector_rva.txt"),
+                            format!("0x{sel_rva:x}"),
+                        );
+                        tracing::info!(
+                            selector_rva = %format!("0x{sel_rva:x}"),
+                            "resolved settings content page selector"
+                        );
+                    }
+                    None => {
+                        let _ = fs::remove_file(paths.themed_clone_dir.join("selector_rva.txt"));
+                        tracing::warn!("could not resolve page selector RVA");
+                    }
+                }
                 tracing::info!(
                     rva = %format!("0x{rva:x}"),
                     "installed native Voxcord Settings sidebar dylib into isolated clone"
@@ -1071,6 +1089,13 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                     let trimmed = rva.trim();
                     if !trimmed.is_empty() {
                         cmd.env("VOXCORD_PLACEHOLDER_RVA", trimmed);
+                    }
+                }
+                if let Ok(rva) = fs::read_to_string(paths.themed_clone_dir.join("selector_rva.txt"))
+                {
+                    let trimmed = rva.trim();
+                    if !trimmed.is_empty() {
+                        cmd.env("VOXCORD_SELECTOR_RVA", trimmed);
                     }
                 }
             }

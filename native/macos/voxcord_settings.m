@@ -62,7 +62,8 @@ typedef void (*PushEntryFn)(void *vec, PhoenixSidebarEntry *entry);
 static PushEntryFn g_orig_push_entry = NULL;
 static char g_ui_base_url[256] = "http://127.0.0.1:18445";
 
-static volatile int g_active_voxcord_tab = 0; // 0=none, 1=overview, 2=plugins, 3=themes
+// External (non-static) so the page-selector asm replacement can reference it via @PAGE.
+volatile int g_active_voxcord_tab = 0; // 0=none, 1=overview, 2=plugins, 3=themes
 static volatile int64_t g_last_voxcord_click_ms = 0;
 static volatile uint16_t g_borrowed_icon = 0xa2;
 static volatile bool g_logged_inject = false;
@@ -307,19 +308,29 @@ static void voxcord_drop_noop(void *self_ptr) {
     (void)self_ptr;
 }
 
-static void voxcord_row_clicked(void *self_ptr) {
+// Phase 3b diagnostic: GPUI invokes this row's Box<dyn Fn> on click. We log the extra
+// argument registers (x1..x4) it passes so we can learn the click-handler ABI — if Discord
+// hands us a &mut Window / &mut App (GPUI context), we can drive a native re-render from here.
+// Reading these registers is harmless whether or not they carry real pointers.
+static void voxcord_row_clicked(void *self_ptr, void *a1, void *a2, void *a3, void *a4) {
     VoxcordClickCtx *ctx = (VoxcordClickCtx *)self_ptr;
     int tab = ctx ? ctx->tab_id : 1;
     g_last_voxcord_click_ms = now_ms();
     g_active_voxcord_tab = tab;
 
-    char buf[96];
-    snprintf(buf, sizeof(buf), "clicked Voxcord sidebar item (tab=%d)", tab);
+    char buf[200];
+    snprintf(buf, sizeof(buf),
+             "clicked Voxcord row tab=%d  self=%p  args: x1=%p x2=%p x3=%p x4=%p", tab, self_ptr,
+             a1, a2, a3, a4);
     voxcord_log(buf);
 
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [[VoxcordEmbeddedPanel shared] showTab:tab];
-    });
+    // Phase 3b, Milestone A — Step 2 experiment: webview intentionally DISABLED so we can
+    // observe whether Discord renders the native placeholder content on our click (the
+    // selector override routes to it). Re-enabled once native content rendering is proven.
+    (void)a1;
+    (void)a2;
+    (void)a3;
+    (void)a4;
 }
 
 // Rust dyn Fn vtable: [drop_in_place, size (0 => no dealloc!), align, call_once, call_mut, call]
@@ -573,6 +584,37 @@ __asm__(".section __TEXT,__text\n"
         "    br   x16\n");
 extern void voxcord_placeholder_thunk(void);
 
+// ---- Phase 3b, Milestone A — Step 2: route our panels to the placeholder render ----
+//
+// Discord's settings content dispatchers call this tiny page selector to turn the byte enum
+// at [view+0x18] into a discriminant; discriminant ∉ {0,1} routes BOTH dispatchers to the
+// placeholder render (verified via decompiler). We fully replace the selector: it faithfully
+// reproduces the original (so normal settings pages are unaffected) and, only while a Voxcord
+// tab is active, forces discriminant 2 so the next content render lands on the placeholder
+// (which our hook will turn into native Voxcord content). Forcing 2 is crash-safe: both
+// dispatchers handle it via an if/else default, not a jump table.
+//
+// Original selector (leaf, no calls):
+//     ldrb w8,[x0,#0x18]; sub x9,x8,#1; cmp w8,#1; csel x9,x9,xzr,hi; ret
+// Returns the discriminant in x9 and leaves x8 = raw byte (a dispatcher reads x8&1 when x9==0).
+__asm__(".section __TEXT,__text\n"
+        ".p2align 2\n"
+        ".globl _voxcord_selector_repl\n"
+        "_voxcord_selector_repl:\n"
+        "    ldrb w8, [x0, #0x18]\n"
+        "    sub  x9, x8, #1\n"
+        "    cmp  w8, #1\n"
+        "    csel x9, x9, xzr, hi\n"
+        "    adrp x16, _g_active_voxcord_tab@PAGE\n"
+        "    add  x16, x16, _g_active_voxcord_tab@PAGEOFF\n"
+        "    ldr  w16, [x16]\n"
+        "    cbz  w16, 1f\n"
+        "    mov  x9, #2\n"
+        "1:\n"
+        "    ret\n");
+extern void voxcord_selector_repl(void);
+static void *g_selector_tramp = NULL; // unused (full replacement); kept for installer API.
+
 // True if an instruction is PC-relative (unsafe to relocate into a trampoline).
 static bool insn_is_pc_relative(uint32_t w) {
     if ((w & 0x1F000000) == 0x10000000) return true; // ADR / ADRP
@@ -727,6 +769,25 @@ static void voxcord_native_init(void) {
                          "installed native settings-content placeholder render hook at %p "
                          "(rva=0x%llx)",
                          ph_target, (unsigned long long)ph_rva);
+                voxcord_log(buf);
+            }
+        }
+    }
+
+    // Phase 3b, Milestone A — Step 2: replace the page selector so an active Voxcord tab
+    // routes the content render to the placeholder (→ native Voxcord content). Only takes
+    // effect while g_active_voxcord_tab != 0; normal settings pages are untouched.
+    const char *sel_env = getenv("VOXCORD_SELECTOR_RVA");
+    if (sel_env && sel_env[0] != '\0') {
+        uint64_t sel_rva = strtoull(sel_env, NULL, 0);
+        if (sel_rva != 0) {
+            void *sel_target = (void *)((uintptr_t)hdr + (uintptr_t)sel_rva);
+            if (install_arm64_hook_generic(sel_target, (void *)voxcord_selector_repl,
+                                           &g_selector_tramp)) {
+                char buf[160];
+                snprintf(buf, sizeof(buf),
+                         "installed settings content page-selector override at %p (rva=0x%llx)",
+                         sel_target, (unsigned long long)sel_rva);
                 voxcord_log(buf);
             }
         }

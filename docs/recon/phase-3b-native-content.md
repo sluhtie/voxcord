@@ -119,6 +119,41 @@ GPUI model update so a redraw is scheduled — then our placeholder hook emits V
 That is a materially larger, more fragile effort (GPUI state-machine integration + more live
 testing) than Milestone A implied. Decision pending with the user.
 
+## Tooling: on-demand decompiler (radare2 + r2ghidra)
+
+Installed `radare2` + the `r2ghidra` plugin (Homebrew). Targeted, trustworthy, scriptable —
+decompiles a single function to pseudo-C by address without analyzing the whole 340 MB binary:
+`r2 -q -c 'af @ <va>; pdg @ <va>' <binary>` (~20–40 s incl. load). This replaces guessing from
+raw ARM64 and is the main reason the analysis below is reliable.
+
+## Step 2 mechanism (built, awaiting live test)
+
+Decompiled both content dispatchers (`0x3fed3a8`, `0x3fef6e8`) + selector (`0x40011d4`):
+
+```
+disc = selector(view)         // ldrb w8,[view+0x18]; disc = (w8>1)? w8-1 : 0
+if disc == 0 { page0 }
+else if disc == 1 { page1 }
+else { placeholder_render() }  // BOTH dispatchers, if/else (no jump table) → forcing disc≥2 is crash-safe
+```
+
+Click-handler ABI confirmed live: our row's `Box<dyn Fn>` is invoked with real pointers in
+`x1..x4` → we receive GPUI's event / **Window** / **App (cx)**. So a native re-render is drivable.
+
+**Built:**
+- `find_page_selector_rva` (launcher): dispatchers = direct callers of the placeholder render;
+  selector = their BL target whose first insn is `ldrb w8,[x0,#0x18]` (`0x39406008`). Resolves
+  to rva `0x40011d4`. Passed via `VOXCORD_SELECTOR_RVA`.
+- `voxcord_selector_repl` (dylib): full replacement of the selector — faithfully reproduces it,
+  and **only while `g_active_voxcord_tab != 0`** forces `disc = 2` → placeholder route. Normal
+  settings pages are untouched when no Voxcord tab is active.
+- Experiment: the WKWebView open is temporarily disabled on Voxcord click so the native content
+  area is observable.
+
+**Open question the live test answers:** does clicking our row re-render the settings content on
+its own (then the native placeholder appears), or do we additionally need to drive a redraw via
+the `cx` we now hold?
+
 ## Risks / honesty
 
 - `kit.rs` builders are deep GPUI call-chains (not a flat struct like `SidebarListEntry`);
