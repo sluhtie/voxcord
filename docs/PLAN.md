@@ -203,7 +203,7 @@ Full experimental instructions live in [recon/phase-0-runbook.md](recon/phase-0-
 ### Phase 3: Native UI Integration ✅ COMPLETE (macOS) + Phase 3b landed
 - [x] Dedicated **VOXCORD** category (`Voxcord`, `Plugins`, `Themes`) injected directly into Discord Phoenix's live GPUI User Settings sidebar above `Log Out` (hooked `Vec<SidebarListEntry>::push`, dynamically resolved).
 - [x] **Phase 3b — native content pages:** Voxcord's settings pages are drawn by **Discord's own GPUI renderer** (no WebView). Our click routes Discord's content-render to a hooked function and substitutes per-tab Voxcord text at the single point Discord supplies the page string — native dynamic Plugin/Theme lists without reconstructing a GPUI element tree. Redraw forced via a key-window round-trip; clone signed with a stable Apple Development identity (no keychain re-prompt). See [recon/phase-3b-native-content.md](recon/phase-3b-native-content.md).
-- [ ] Live per-plugin on/off state on the native rows + **click-to-toggle** (in progress).
+- [x] Live per-plugin on/off state on the native rows + **click-to-toggle** (native text markers + content hit-testing → config/IPC apply).
 - [ ] Declarative plugin UI API: context menu items, chat bar buttons, custom badges.
 - [ ] Windows native settings integration (macOS-first; the proxy/plugin/theme layers already run cross-platform).
 

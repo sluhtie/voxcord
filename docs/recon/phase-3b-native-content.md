@@ -225,11 +225,27 @@ instruction is `stp x8,x9,[sp,#0x30]` (`0xa90327e8`); the override is `voxcord_d
 plugins, **Themes** shows the theme list, newlines honored, drawn by Discord's own renderer, with
 correct sidebar highlighting and normal categories still working.
 
-## Remaining work
-- **Live per-plugin on/off state** in the list (read config / IPC) and **click-to-toggle** on the
-  native rows (content hit-testing via the global mouse-down monitor, mapping click-Y → plugin).
+## Live state + click-to-toggle (shipped, 2026-12-15)
+
+The Plugins page now shows real per-plugin on/off (`●` enabled / `○` disabled, read from
+`config.toml` via `VOXCORD_CONFIG_PATH`) and toggles on click:
+
+- The global mouse-down monitor, while the Plugins tab is active, maps a content-area click's
+  content-view Y to a plugin row. The list is **top-anchored**, so a fixed calibration is stable
+  across window heights: first row at `y≈267`, `20px` pitch (verified live). X only needs to be
+  right of the sidebar.
+- A hit flips the local state, POSTs `/api/plugins/toggle` (with `VOXCORD_UI_TOKEN`) so the
+  Companion server writes config **and** applies the change live over IPC, rebuilds the page text
+  and forces a redraw — keeping the page open. Clicks elsewhere still clear the tab.
+- No GPUI switch widget is built; the "switch" is native text + our own hit-testing. Verified
+  end-to-end with automated clicks + screenshots (rows 0/1/4 toggled exactly those plugins and
+  `config.toml` was written accordingly).
+
+## Remaining polish
 - The content **header** still shows the previously selected page's title (e.g. "Account"), and
-  that page's sidebar row keeps Discord's own highlight (double highlight). Both come from
-  Discord's selection state staying on the real page; cosmetic, addressed after toggling.
-- Real native switch widgets are intentionally **not** pursued (would mean reconstructing dozens
-  of GPUI builder calls per row from machine code — fragile, breaks on updates).
+  that page's sidebar row keeps Discord's own highlight (double highlight) — Discord's selection
+  state stays on the real page. Cosmetic.
+- Hit-test calibration assumes the default window; a large font-scale change would need
+  re-calibration. Themes list is not yet clickable (apply still via dashboard / `themes apply`).
+- Real native switch widgets are intentionally **not** pursued (reconstructing dozens of GPUI
+  builder calls per row from machine code — fragile, breaks on updates).
