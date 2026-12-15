@@ -1,14 +1,16 @@
 # Voxcord — Architektur- & Entwicklungsplan
 
-> **Status:** Entwurf (Phase 0 — Vorbereitung)  
+> **Status:** Phase 0 — Dokumentation & Machbarkeits-Tests  
 > **Stand:** 15. Dezember 2026  
-> **Referenz-Build:** Discord Phoenix `2.0.101321` (macOS, ARM64)
+> **Referenz-Build:** Discord Phoenix `2.0.101321` (macOS ARM64)  
+> **Start-Plattformen:** macOS (ARM64) & Windows (x64) parallel (Linux architektonisch vorbereitet)  
+> **Lizenz:** GPL-3.0
 
 ---
 
 ## 1. Vision & Zielsetzung
 
-**Voxcord** ist ein Client-Mod für **Discord Phoenix** (Discords neuen, in Rust geschriebenen Desktop-Client). Ziel ist es, das Ökosystem und den Funktionsumfang von [Vencord](https://github.com/Vendicated/Vencord) — Userplugins, Themes, Privacy-Verbesserungen und Quality-of-Life-Features — auf die neue native Architektur zu übertragen.
+**Voxcord** ist ein Open-Source-Client-Mod für **Discord Phoenix** (Discords neuen, in Rust geschriebenen Desktop-Client). Ziel ist es, das Ökosystem und den Funktionsumfang von [Vencord](https://github.com/Vendicated/Vencord) — Userplugins, Themes, Privacy-Verbesserungen und Quality-of-Life-Features — auf die neue native Architektur zu übertragen.
 
 ### Warum Vencord nicht einfach portiert werden kann
 
@@ -16,366 +18,220 @@
 |---|---|---|
 | Laufzeit | Chromium + Node.js | Eine statisch gelinkte Rust-Binary (~340 MB) |
 | UI-Framework | React + DOM + CSS | **GPUI** (Zed-Fork `gpui-pre`) + Design-System **Mana** (Metal / wgpu) |
-| Erweiterbarkeit | JS-Bundle + Webpack-Module zur Laufzeit patchen | Keine JS-Engine, kein DOM, kein CSS; alle Symbole gestrippt |
-| Modding-Paradigma | Regex-Patching auf JS-Quelltext + CSS-Injection | Natives Modding (Code-Injection, Signatur-Scanning, Inline-Hooks, Protokoll-Interception) |
+| State-Layer | Zugängliche JS/Flux-Stores (`MessageStore`, `UserStore`, …) | Kompilierter Rust-State + lokale SQLite-/LevelDB-Datenbanken |
+| Erweiterbarkeit | JS-Bundle + Webpack-Module zur Laufzeit patchen | Keine JS-Engine, kein DOM, kein CSS; alle Funktionssymbole gestrippt |
+| Modding-Paradigma | Regex-Patching auf JS-Quelltext + CSS-Injection | Natives Modding (Code-Injection, Signatur-Scanning, Data-/ABI-Hooks, Protokoll-Interception) |
 
-Das bedeutet: Von Vencords technischer Basis (Webpack-Patcher, CSS-Injection) lässt sich nichts direkt übernehmen. Voxcord muss architektonisch eher wie ein moderner nativer Mod-Loader konzipiert werden — kombiniert mit einer stabilen, update-resistenten Daten-Schicht und einer eingebetteten TypeScript/JavaScript-Plugin-Runtime für die Community.
-
----
-
-## 2. Technische Analyse von Discord Phoenix (Build `2.0.101321`)
-
-Die folgenden Erkenntnisse stammen aus einer rein lesenden Analyse der lokal installierten macOS-Version von Discord Phoenix:
-
-### 2.1 Installations- & Update-Architektur
-- `/Applications/Discord.app` (~17 MB) ist lediglich ein **Rust/winit-Launcher & Updater** (`v0.1.3`, `Resources/launcher.conf`, `Helpers/updater_bootstrap`).
-- Die eigentlichen versionierten Phoenix-Builds liegen unter:  
-  `~/Library/Application Support/discord/phoenix-<version>/Discord.app`  
-  (z. B. `phoenix-2.0.101321`, insgesamt ~797 MB inkl. Frameworks).
-- Der Launcher lädt Updates selbstständig nach und startet die jeweils aktive Version. Der Wechsel zwischen Electron und Phoenix erfolgt derzeit über ein Setting im Client (aktuell im Nitro-Frühzugriff).
-
-### 2.2 Binary & UI-Stack
-- **Hauptbinary:** `Contents/MacOS/Discord` (~340 MB), statisch gelinkt, vollständig gestrippt (keine Funktionssymbole).
-- **UI-Engine:** Discord-eigener Fork von Zeds GPUI (`gpui-pre`) auf Basis von **Metal** (macOS) bzw. **wgpu/naga**, Layout über **taffy**, Accessibility über **accesskit**.
-- **Design-System („Mana“):** Interne Crates wie `mana-gpui` und `mana-gpui-tokens` steuern Farben, Elevation und Density über semantische Tokens (`background-primary`, `background-hover`, `background-active`, `text-primary`, `text-secondary`, `text-muted`, `interactive-muted`, `header-primary` usw.).
-- **Embedded Web (CEF):** `Chromium Embedded Framework.framework` ist vorhanden, wird aber ausschließlich für eingebettete Web-Inhalte (Activities / Apps, `discord-desktop-cef`) genutzt — nicht für die Haupt-UI.
-- **Weitere Frameworks:** `libdiscord_media_core.dylib` (~48 MB), `libdiscord_app_intents.dylib`, `libdiscord_webauthn_signals.dylib`.
-
-### 2.3 Sicherheit & Code-Signing (macOS)
-- Signiert mit Discords **Developer ID** (Team `53Q6R32WPB`) und **Hardened Runtime**.
-- Keine Entitlements für `allow-dyld-environment-variables` oder `disable-library-validation` → `DYLD_INSERT_LIBRARIES` wird von macOS blockiert.
-- Eingeschränkte `keychain-access-groups` (u. a. für Login-Token und persistente **DAVE**-Schlüssel für Ende-zu-Ende-Verschlüsselung in Voice/Video).
-- **Konsequenz:** Ein Ad-hoc-Resign auf macOS bricht den Zugriff auf Discords bestehende Schlüsselbund-Einträge. Ob Login und DAVE nach einem Resign in einem eigenen Keychain-Eintrag sauber neu angelegt werden können, muss in Phase 0 getestet werden.
-
-### 2.4 Reverse-Engineering-Ankerpunkte
-Obwohl die Binary gestrippt ist, enthält sie wertvolle textuelle Anker, die sich für automatisches Signatur-Scanning über Builds hinweg eignen:
-- **~5.500 First-Party `.rs`-Dateipfade** im String-Segment, z. B.:
-  - `ld_desktop_src/misc/incubator/libdiscord/desktop/...` (~3.625 Pfade)
-  - `ld_desktop_src/misc/incubator/libdiscord/crates/...` (~1.752 Pfade)
-  - `ld_desktop_src/misc/incubator/libdiscord/media_engine/...` (~84 Pfade)
-- **Rust-Typnamen** in Strings (u. a. durch `std::any::type_name` / Tracing / GPUI), z. B.:
-  - `gpui::view::ViewElement<discord_desktop_user_settings::...>`
-  - `mana_gpui_tokens::tokens::Elevation`, `mana_gpui_tokens::density::Density`
-- **Interne Devtools:** Umfangreiches Crate `discord-desktop-devtools` (Sidebar, Element-Picker, Appearance-Randomizer, Experiment/Offer-Panels).
-- **Bestehende Theme-Infrastruktur:** Referenzen auf `client_theme`, `custom_user_theme`, `gradient_theme`, `theme_preset`.
-
-### 2.5 Interessante Umgebungsvariablen (noch ungetestet im Stable-Build)
-In der Binary wurden u. a. folgende Variablennamen gefunden:
-- `LIBDISCORD_API_BASE`
-- `LIBDISCORD_GATEWAY_URL`
-- `LIBDISCORD_WEB_ORIGIN`
-- `LIBDISCORD_ENV`
-- `LIBDISCORD_NET_WATCH` / `LIBDISCORD_NET_CAPTURE_AT_LAUNCH`
-- `DISCORD_DESKTOP_CDP_SOCKET`
-- `DISCORD_HOOK_DIR`
-- `DISCORD_USER_DATA_DIR`
-
-Falls `LIBDISCORD_API_BASE` und `LIBDISCORD_GATEWAY_URL` im regulären Stable-Build ausgewertet werden, öffnet das einen **minimal-invasiven Proxy-Pfad** für Schicht 1 — komplett ohne Binary-Patching oder macOS-Resigning.
+Von Vencords technischer Basis (Webpack-Patcher, CSS-Injection) lässt sich nichts direkt übernehmen. Voxcord wird deshalb als mehrschichtiger nativer Mod-Loader konzipiert — mit einer **update-resistenten Protokoll- und State-Schicht**, einer **vorsichtig designten Native-Hook-/Theme-Schicht** und einer **sandboxed TypeScript/JavaScript-Plugin-Runtime** für die Community.
 
 ---
 
-## 3. Systemarchitektur: Das 4-Schichten-Modell
+## 2. Dokumentations-Landkarte
 
-Voxcord trennt bewusst zwischen **update-stabilen** Schichten (Protokoll, Plugin-API) und **build-abhängigen** Schichten (Loader, Native Hooks).
+Dieser Plan ist das zentrale Steuerungsdokument. Alle technischen Details sind in modulare Fachdokumente ausgelagert:
+
+| Bereich | Dokument | Inhalt |
+|---|---|---|
+| **Architektur** | [architecture/overview.md](architecture/overview.md) | 4-Schichten-Modell, Datenflüsse, IPC-Protokoll, Dateisystem-Layout |
+| | [architecture/layer-0-loader.md](architecture/layer-0-loader.md) | Windows DLL-Proxy, macOS Proxy/Dylib-Pfad, Linux `LD_PRELOAD`, `exediff`-Updater, Safe-Mode |
+| | [architecture/layer-1-network-state.md](architecture/layer-1-network-state.md) | Proxy vs. In-Process, Gateway (`zstd`/`zlib`, ETF/Protobuf, `resume_gateway_url`), `voxcord-state`, `NoTrack` |
+| | [architecture/layer-2-hooks-themes.md](architecture/layer-2-hooks-themes.md) | Rust-ABI-Realität, ARM64/x64 Hooking, Sigscan, Ed25519-`offsets.json`, Mana-Themes |
+| | [architecture/ci-and-workflows.md](architecture/ci-and-workflows.md) | Geplante GitHub Actions Workflows (CI-Matrix macOS/Windows, Security-Audit, Offset-CI, Releases) |
+| **Spezifikationen** | [specs/plugin-api.md](specs/plugin-api.md) | Manifest, Capabilities, `@voxcord/types`, QuickJS-Worker, Timeouts, Bundle-Pipeline |
+| | [specs/theme-format.md](specs/theme-format.md) | TOML/JSON-Schema, Mana-Tokens, CSS-Importer, Live-Reload |
+| | [specs/security-and-testing.md](specs/security-and-testing.md) | Threat-Model, Token-Redaction, Ed25519-Verifikation, Mock-Discord-Test-Harness |
+| **Recon & Tests** | [recon/phoenix-2.0.101321.md](recon/phoenix-2.0.101321.md) | Vollständiger Befundbericht des macOS-Builds `2.0.101321` |
+| | [recon/phase-0-runbook.md](recon/phase-0-runbook.md) | Konkrete Testanleitung & Go/No-Go-Kriterien für `Exp 0.1`–`Exp 0.5` |
+
+---
+
+## 3. Zusammenfassung der Phoenix-Analyse (Build `2.0.101321`, macOS)
+
+Details siehe [recon/phoenix-2.0.101321.md](recon/phoenix-2.0.101321.md). Die wichtigsten architekturbestimmenden Fakten:
+
+- **Launcher + versionierte Builds:** `/Applications/Discord.app` (~17 MB, Rust/winit `v0.1.3`) lädt versionierte Phoenix-Builds nach `~/Library/Application Support/discord/phoenix-<version>/Discord.app`. In den Strings findet sich das Crate `exediff` — Discords Updater arbeitet also sehr wahrscheinlich mit binären Delta-Patches.
+- **Monolithische, gestrippte Binary:** `Contents/MacOS/Discord` ist ~340 MB groß, statisch gelinkt und vollständig gestrippt. UI basiert auf `gpui-pre` (Metal/wgpu, `taffy`, `accesskit`) und dem Design-System **Mana** (`mana-gpui`, `mana-gpui-tokens`). CEF ist nur für Activities/Embedded Apps dabei.
+- **Netzwerk & Persistenz:** In der Binary sind `reqwest`, `tokio-tungstenite`, `rustls` + `rustls-platform-verifier`, `zstd`, `zune-inflate`, `crates/proto`, `rusqlite`, `rusty-leveldb` und `sentry`/`errmon` enthalten.
+- **macOS Code-Signing:** Hardened Runtime, Developer ID (`53Q6R32WPB`), keine dyld/library-validation Entitlements, eingeschränkte `keychain-access-groups` (inkl. Login-Token & DAVE E2EE-Schlüssel). `DYLD_INSERT_LIBRARIES` ist blockiert; Ad-hoc-Resigning bricht den bestehenden Keychain-Zugriff.
+- **Starke Reverse-Engineering-Anker:** ~5.500 First-Party `.rs`-Pfade (`ld_desktop_src/misc/incubator/libdiscord/...`), Rust-Typnamen (`gpui::view::ViewElement<...>`) und Mana-Token-Strings sind im Binary-Image erhalten.
+- **Umgebungsvariablen (noch ungetestet im Stable-Build):** `LIBDISCORD_API_BASE`, `LIBDISCORD_GATEWAY_URL`, `LIBDISCORD_WEB_ORIGIN`, `LIBDISCORD_ENV`, `DISCORD_DESKTOP_CDP_SOCKET`, `DISCORD_HOOK_DIR`, `DISCORD_USER_DATA_DIR`.
+
+---
+
+## 4. Architektur-Übersicht: Das 4-Schichten-Modell
+
+Voxcord trennt strikt zwischen **update-stabilen** und **build-abhängigen** Schichten (Details: [architecture/overview.md](architecture/overview.md)):
 
 ```mermaid
 flowchart TD
-    subgraph S3["Schicht 3: Plugin-Runtime & UI"]
-        Plugins["TS/JS Userplugins (QuickJS)"]
-        SDK["@voxcord/types SDK"]
+    subgraph S3["Schicht 3: Plugin-Runtime, SDK & UI"]
+        Plugins["Sandboxed TS/JS Plugins (QuickJS Worker)"]
+        SDK["@voxcord/types + Manifest/Capabilities"]
         UI["Voxcord Settings UI (GPUI-Begleitfenster / später integriert)"]
     end
 
     subgraph S2["Schicht 2: Native Hooks & Theme-Engine"]
-        Sigscan["Sigscan & Offset-Resolver (offsets.json)"]
-        Hooks["Inline-Hooks (ARM64 / x86_64)"]
+        Sigscan["Signierte offsets.json (Ed25519) + Runtime-Verifier"]
+        Hooks["Data-/VTable-/ABI-Hooks (ARM64 + x64)"]
         Themes["Mana-Token-Overrides & CSS-Importer"]
     end
 
-    subgraph S1["Schicht 1: Daten- & Protokoll-Schicht"]
-        Net["Gateway & REST Interception (Proxy oder In-Process Hook)"]
-        NoTrack["NoTrack / Sentry-Filter"]
+    subgraph S1["Schicht 1: Protokoll- & State-Schicht"]
+        Net["REST & Gateway Interception (ETF/JSON/zstd/resume)"]
+        State["voxcord-state (LRU/SQLite State-Mirror)"]
+        NoTrack["NoTrack & Sentry/Errmon-Blocker"]
     end
 
-    subgraph S0["Schicht 0: Loader & Installer"]
-        Loader["Plattform-Loader (Win DLL / Linux LD_PRELOAD / macOS)"]
-        SafeMode["Safe-Mode & Crash-Recovery"]
-        Updater["Auto-Re-Patch nach Phoenix-Updates"]
+    subgraph S0["Schicht 0: Loader, Installer & Safe-Mode"]
+        Win["Windows: DLL-Proxy (version.dll)"]
+        Mac["macOS: Proxy-Launcher / Re-Sign Copy"]
+        Safe["Safe-Mode, Boot-Counter & exediff-Schutz"]
     end
 
-    Phoenix["Discord Phoenix Binary"]
+    Phoenix["Discord Phoenix (macOS ARM64 & Windows x64)"]
 
-    S3 --> S2
-    S3 --> S1
+    S3 <-->|IPC / Bridge| S2
+    S3 <-->|Capability-gated API| S1
     S2 --> S0
     S1 --> S0
     S0 --> Phoenix
 ```
 
-| Schicht | Aufgabe | Übersteht Discord-Updates? |
-|---|---|---|
-| **Schicht 0 — Loader & Installer** | Findet Phoenix-Builds, injiziert Voxcord, re-patcht nach Updates, Safe-Mode | Mittel (hängt am Launcher/OS) |
-| **Schicht 1 — Daten-Schicht** | Fängt Gateway-Events & HTTP-Requests ab und modifiziert sie | **Hoch** (hängt am Discord-Protokoll) |
-| **Schicht 2 — Native Hooks** | Überschreibt Mana-Theme-Tokens, injiziert UI-Elemente in GPUI | **Niedrig** (braucht Offsets/Signaturen pro Build) |
-| **Schicht 3 — Plugin-Runtime** | Führt TypeScript-Plugins isoliert in QuickJS aus, stellt stabile API bereit | **Hoch** (eigene API-Grenze) |
+| Schicht | Crates | Kernverantwortung | Update-Stabilität |
+|---|---|---|---|
+| **Schicht 0** | `voxcord-installer`, `voxcord-loader` | Build-Erkennung (Stable/PTB/Canary), Injection/Launch, Schutz gegen `exediff`-Konflikte, Safe-Mode | Mittel (OS-/Launcher-abhängig) |
+| **Schicht 1** | `voxcord-net`, `voxcord-state` | REST/Gateway-Interception (inkl. `zstd`/`zlib`, ETF/JSON/Protobuf, `resume_gateway_url`), eigener State-Mirror, `NoTrack` | **Hoch** (Protokoll-basiert) |
+| **Schicht 2** | `voxcord-core`, `voxcord-theme` | Ed25519-signierte Offsets, Runtime-Signaturprüfung, Rust-ABI-sichere Hooks/Data-Patches, Mana-Theme-Engine | **Niedrig** (build-abhängig, mit Graceful Degradation) |
+| **Schicht 3** | `voxcord-js`, `voxcord-ui`, `@voxcord/types` | QuickJS-Worker mit Timeouts & Capabilities, Token-Redaction, GPUI-Begleitfenster über authentifizierten IPC | **Hoch** (eigene API-Grenze) |
+
+### Zentrale Architekturentscheidungen
+
+1. **Paralleler Start auf macOS & Windows:**
+   - **Windows (x64):** DLL-Proxying (`version.dll` / `dbghelp.dll`) lässt die originale Phoenix-`.exe` unangetastet → kein `exediff`-Updater-Konflikt, einfachste Code-Injection, größter Zielmarkt.
+   - **macOS (ARM64):** Direkt auf dem Entwicklungsrechner verfügbar. Zwei Pfade werden in Phase 0 evaluiert: (A) minimal-invasiver Proxy-Launcher über `LIBDISCORD_*` ohne Resign für Schicht 1+3, (B) isolierte Bundle-Kopie + `LC_LOAD_DYLIB` für vollständige Schicht-2-Hooks (ohne das Original-Bundle für `exediff` zu beschädigen).
+2. **Eigener State-Mirror (`voxcord-state`):** Weil Phoenix keine JS-Flux-Stores besitzt, spiegelt `voxcord-state` relevante Entitäten (Nachrichten-Cache, User, Kanäle, Guilds) aus dem Datenstrom in einen schnellen In-Memory-LRU + optionalen lokalen SQLite-Cache.
+3. **Sicherheit & Vertrauen (GPL-3.0):**
+   - Remote-`offsets.json` werden mit **Ed25519** signiert und lokal zusätzlich gegen Byte-Muster verifiziert (verhindert RCE über kompromittierte Offset-Server).
+   - Plugins deklarieren Capabilities im `manifest.json`; Discord-Tokens und sensible Header werden vor jeder Plugin-API und in allen Diagnose-Logs automatisch geschwärzt.
+4. **Rust-ABI-Realismus:** Statt fragiler C-Hooks auf beliebige interne `extern "Rust"`-Funktionen priorisiert Schicht 2 **Data-Patches** (z. B. Mana-Token-Tabellen im Speicher), **VTable-/FFI-Grenzen** und register-bewusste Trampoline mit sauberem Fallback, falls eine Signatur nach einem Update nicht mehr passt.
+5. **Offline-Testbarkeit:** Ein eigener **Mock-Discord-Server** (Fake REST + Fake Gateway mit `zlib`/`zstd` + ETF/JSON) testet Schicht 1 und Schicht 3 deterministisch in CI — ganz ohne echten Discord-Account.
 
 ---
 
-### 3.1 Schicht 0: Loader, Installer & Safe-Mode (`voxcord-installer`, `voxcord-loader`)
-
-#### Plattform-Strategien
-1. **Windows (einfachster Pfad, größter Markt):**
-   - **DLL-Proxying:** Eine eigene Proxy-DLL unter dem Namen einer Systembibliothek (z. B. `version.dll` oder `dbghelp.dll`) neben die Phoenix-Executable legen. Alle Original-Exports werden an die echte System-DLL weitergeleitet, während `DllMain` asynchron `voxcord-core` initialisiert.
-   - Alternative/Ergänzung: Wrapper im Launcher-Pfad.
-2. **Linux:**
-   - `LD_PRELOAD` über ein Wrapper-Skript / angepasste `.desktop`-Datei. Kein Signatur-Problem.
-3. **macOS (schwierigster Pfad):**
-   - **Pfad A (Proxy-Only, falls `LIBDISCORD_*` funktioniert):** Ein leichtgewichtiger Launcher startet das unveränderte, original signierte `Discord.app` mit gesetzten Umgebungsvariablen gegen einen lokalen Voxcord-Proxy. Kein Resign, kein Keychain-Bruch — deckt Schicht 1 + Schicht 3 ab, aber nicht Schicht 2 (Native UI/Theme-Hooks).
-   - **Pfad B (Vollständiges Modding):** Kopie des Phoenix-Bundles anlegen, `LC_LOAD_DYLIB` für `libvoxcord.dylib` einfügen (z. B. via `insert_dylib` / `macho`), Hardened-Runtime-Flags anpassen und ad-hoc (oder mit lokalem User-Zertifikat) neu signieren. Umgang mit Keychain/DAVE wird in Phase 0 geklärt.
-
-#### Update-Resilienz & Safe-Mode
-- **Auto-Re-Patch:** Der Installer/Watcher erkennt neue `phoenix-<version>`-Verzeichnisse und wendet den Loader automatisch erneut an.
-- **Crash-Schutz (Safe-Mode):**
-  - Beim Start wird ein Boot-Marker geschrieben und nach stabilem Lauf (z. B. 10 Sekunden ohne Crash) wieder gelöscht.
-  - Schlägt der Start zweimal hintereinander fehl oder hält der User `Shift` beim Start gedrückt, bootet Voxcord im **Safe-Mode** (nur Schicht 0 + NoTrack, alle Plugins und Native Hooks deaktiviert) und zeigt einen Hinweis im Begleitfenster.
-- **Unbekannter Build:** Findet `voxcord-core` für einen brandneuen Phoenix-Build keine gültigen Offsets, fallen Schicht-2-Hooks sauber zurück (Graceful Degradation), statt den Client zum Absturz zu bringen.
-
----
-
-### 3.2 Schicht 1: Daten- & Protokoll-Schicht (`voxcord-net`)
-
-Schicht 1 ist das strategische Rückgrat von Voxcord, weil sie unabhängig von GPUI-Interna funktioniert und einen überraschend großen Teil der beliebtesten Vencord-Plugins ermöglicht.
-
-#### Zwei Implementierungswege
-- **Weg A — Lokaler HTTP/WebSocket-Proxy (bevorzugt, falls `LIBDISCORD_*` im Stable-Build aktiv):**
-  - Lokaler TLS/HTTP- + WebSocket-Proxy (`tokio`, `hyper`, `tokio-tungstenite`) auf `127.0.0.1`.
-  - Kein Eingriff in die Binary für Schicht 1 nötig; funktioniert plattformübergreifend identisch.
-- **Weg B — In-Process Network/Gateway-Interception (Fallback / Ergänzung):**
-  - Hooks auf Gateway-Dispatch / WebSocket-Frame-Handler und REST-Client-Layer innerhalb von `libdiscord` (über Schicht 2 / Sigscan).
-
-#### Kern-Funktionen auf Schicht 1
-- **NoTrack & Crash-Schutz (Pflicht ab Tag 1):** Blockieren von `/api/v*/science`, Telemetrie-Endpunkten und Sentry/Error-Reporting (`errmon`), damit durch Voxcord verursachte Abstürze oder Abweichungen niemals an Discord gemeldet werden.
-- **MessageLogger:** `MESSAGE_DELETE`- und `MESSAGE_DELETE_BULK`-Events abfangen und verwerfen oder lokal in ein markiertes `MESSAGE_UPDATE` umschreiben; alte Versionen bei `MESSAGE_UPDATE` lokal cachen.
-- **SilentTyping:** Ausgehende `POST /channels/*/typing`-Requests droppen.
-- **Experiments & Client-Features:** Lokale Experiment-Flags / Nitro-Client-Themes (`client_theme`) in den Client-State/Config-Antworten freischalten.
-- **Weitere Daten-Plugins:** Lokale Nicknames, Nachrichten-Übersetzung, Read-All, Fake-Deafen/Mute-Status (sofern rein clientseitig und ToS-verträglich), Link-Sanitizer (Tracking-Parameter entfernen).
-
----
-
-### 3.3 Schicht 2: Native Hooks & Theme-Engine (`voxcord-core`, `voxcord-theme`)
-
-#### Signatur-Scanning & Offset-Auflösung
-Da Phoenix vollständig gestrippt ist und häufig neue Builds erscheinen, darf Voxcord niemals hartcodierte Adressen nutzen:
-1. **Offline-Analyse (`tools/sigscan`):** Sucht in einem neuen Build anhand stabiler Anker (`.rs`-Dateipfade, Typnamen-Strings, Konstanten) nach XRefs in den Code-Segmenten und extrahiert eindeutige Byte-Muster (Signaturen mit Wildcards für relative Offsets).
-2. **Versionierte Offset-Datenbank (`offsets.json`):** Pro Build-Hash / `CFBundleVersion` und Plattform/Architektur (`win-x64`, `mac-arm64`, `linux-x64`) werden geprüfte Offsets und Signaturen bereitgestellt.
-3. **Runtime-Verifikation:** Beim Start verifiziert `voxcord-core` jede Signatur vor dem Setzen eines Hooks. Stimmt ein Muster nicht eindeutig überein, wird genau dieser Hook deaktiviert und ein Diagnose-Log geschrieben.
-
-#### Theme-Engine ohne CSS (`voxcord-theme`)
-Weil Phoenix GPUI statt CSS nutzt, wird Theming neu gedacht:
-- **Hook-Ziel:** Der Token-Resolver des Mana-Design-Systems (`mana-gpui-tokens`), der semantische Token-IDs in RGBA/HSLA-Farben und Elevation/Density-Werte übersetzt.
-- **Eigenes Theme-Format (TOML / JSON):**
-  ```toml
-  [meta]
-  name = "Catppuccin Mocha"
-  author = "Community"
-  version = "1.0.0"
-
-  [tokens]
-  background-primary = "#1e1e2e"
-  background-secondary = "#181825"
-  background-hover = "#313244"
-  background-active = "#45475a"
-  text-primary = "#cdd6f4"
-  text-secondary = "#bac2de"
-  text-muted = "#6c7086"
-  interactive-muted = "#585b70"
-  brand-500 = "#cba6f7"
-  ```
-- **Vencord/BetterDiscord CSS-Importer:** Parst bestehende `.theme.css`-Dateien, extrahiert bekannte CSS-Custom-Properties (`--background-primary`, `--text-normal`, `--brand-experiment` usw.) und erzeugt automatisch ein Voxcord-TOML-Theme.
-- **Live-Reload:** File-Watcher auf dem Theme-Ordner aktualisiert die Token-Tabelle im Speicher und triggert ein GPUI-Redraw.
-- **Bewusste Grenze:** Freie CSS-Layout-Umbauten (z. B. `display: none` auf beliebigen DOM-Knoten oder komplexe Flexbox-Overrides) sind nativ nicht 1:1 abbildbar. Ausgewählte Layout-Optionen (z. B. kompakte Abstände, versteckte Elemente) werden stattdessen über dedizierte Hooks/Flags angeboten.
-
-#### UI-Eingriffe (Phase 3)
-Spätere, gezielte Hooks auf definierte GPUI-Views:
-- Eigener „Voxcord“-Bereich in `discord_desktop_user_settings`.
-- Erweiterbare Einträge in Kontextmenüs (Nachricht, User, Kanal).
-- Buttons in der Chat-Eingabeleiste und Custom-Badges in Nachrichten/Profilen.
-
----
-
-### 3.4 Schicht 3: Plugin-Runtime, SDK & Settings-UI (`voxcord-js`, `voxcord-ui`, `sdk/`)
-
-#### Warum TypeScript in QuickJS statt nativer Rust-Plugins?
-1. **Keine stabile ABI in Rust:** Native Rust-Plugins müssten für jeden Compiler-/Voxcord-Build neu kompiliert werden und könnten den gesamten Prozess zum Absturz bringen.
-2. **Community-Kompatibilität:** Tausende Entwickler aus dem Vencord-/BetterDiscord-Ökosystem schreiben bereits TypeScript.
-3. **Sicherheit & Komfort:** Eine eingebettete JS-Engine (z. B. **QuickJS** via `rquickjs`) erlaubt schnelle Ladezeiten, geringen Speicherbedarf, kontrollierte Capabilities (Sandboxing) und Hot-Reload ohne Neustart.
-
-#### Entwurf der Plugin-API (`@voxcord/types`)
-```ts
-import { definePlugin, gateway, settings } from "@voxcord/types";
-
-export default definePlugin({
-  name: "MessageLogger",
-  description: "Behält gelöschte und bearbeitete Nachrichten lokal sichtbar.",
-  authors: [{ name: "Voxcord" }],
-
-  settings: {
-    ignoreBots: {
-      type: "boolean",
-      default: true,
-      description: "Bot-Nachrichten ignorieren",
-    },
-    deletedPrefix: {
-      type: "string",
-      default: "[Gelöscht] ",
-      description: "Markierung für gelöschte Nachrichten",
-    },
-  },
-
-  start(ctx) {
-    ctx.gateway.intercept("MESSAGE_DELETE", (event, action) => {
-      if (ctx.settings.get("ignoreBots") && event.cachedAuthor?.bot) return;
-      action.replaceWith("MESSAGE_UPDATE", {
-        ...event.cachedMessage,
-        content: `${ctx.settings.get("deletedPrefix")}${event.cachedMessage?.content ?? ""}`,
-      });
-    });
-  },
-
-  stop() {
-    // Ressourcen und registrierte Hooks werden vom Runtime-Context automatisch aufgeräumt
-  },
-});
-```
-
-#### Begleit-UI (`voxcord-ui`)
-- **Phase 1–2:** Ein eigenes leichtgewichtiges Begleitfenster, gebaut mit dem **quelloffenen GPUI** (damit Look & Feel nativ zu Phoenix passen). Es kommuniziert über einen lokalen IPC-Socket (Unix Domain Socket / Windows Named Pipe) mit `voxcord-core` zur Verwaltung von Plugins, Einstellungen, Themes, Logs und Safe-Mode.
-- **Phase 3:** Nahtlose Einbettung als eigener Settings-Tab direkt in Phoenix; das Begleitfenster bleibt als Fallback / Safe-Mode-Tool erhalten.
-
----
-
-## 4. Geplante Repository-Struktur
+## 5. Geplante Repository-Struktur
 
 ```text
 voxcord/
-├── Cargo.toml                 # Rust Workspace
-├── docs/
-│   ├── PLAN.md                # Dieses Dokument (Master-Architektur & Roadmap)
-│   └── recon/                 # Reverse-Engineering-Notizen pro Phoenix-Build
-│       └── phoenix-2.0.101321.md
+├── Cargo.toml                      # Rust Workspace (macOS ARM64 + Windows x64 + Linux)
+├── LICENSE                         # GNU GPL v3.0
+├── README.md
+├── docs/                           # Architektur, Spezifikationen, Recon & Runbooks
+│   ├── PLAN.md
+│   ├── architecture/
+│   ├── specs/
+│   └── recon/
 ├── crates/
-│   ├── voxcord-installer/     # CLI/GUI-Installer, Build-Erkennung, Auto-Re-Patch
-│   ├── voxcord-loader/        # Plattform-Einstiegspunkt (Win Proxy-DLL / macOS dylib / Linux so)
-│   ├── voxcord-core/          # Hook-Engine, Sigscan-Verifier, Safe-Mode, IPC-Server
-│   ├── voxcord-net/           # Lokaler Proxy & Gateway/REST-Interception (Schicht 1)
-│   ├── voxcord-theme/         # Mana-Token-Overrides, TOML-Parser, CSS-Importer, Live-Reload
-│   ├── voxcord-js/            # QuickJS-Runtime (rquickjs), Plugin-Lifecycle & Bridge
-│   └── voxcord-ui/            # Begleitfenster (Open-Source GPUI) für Settings & Diagnose
+│   ├── voxcord-installer/          # Build-Discovery, Windows/macOS/Linux-Setup, Auto-Re-Patch
+│   ├── voxcord-loader/             # Plattform-Entry (Win Proxy-DLL / macOS dylib / Linux so)
+│   ├── voxcord-core/               # Hook-Engine, Ed25519-Offset-Loader, Safe-Mode, IPC-Server
+│   ├── voxcord-net/                # Lokaler Proxy & Protokoll-Pipeline (REST/Gateway/NoTrack)
+│   ├── voxcord-state/              # In-Memory-LRU & SQLite State-Mirror (Messages/Users/Guilds)
+│   ├── voxcord-theme/              # Mana-Token-Overrides, TOML-Parser, CSS-Importer, Live-Reload
+│   ├── voxcord-js/                 # QuickJS-Worker (rquickjs), Capabilities, Timeouts, Bridge
+│   ├── voxcord-ui/                 # Begleitfenster (Open-Source GPUI) + IPC-Client
+│   └── voxcord-mock-discord/       # Mock REST & Gateway Server für automatisierte Tests
 ├── sdk/
-│   ├── types/                 # @voxcord/types TypeScript-Definitionen
-│   └── template/              # Starter-Vorlage für Community-Userplugins
-├── plugins/                   # Eingebaute Standard-Plugins (TypeScript)
+│   ├── types/                      # @voxcord/types TypeScript-Definitionen
+│   ├── cli/                        # Build/Pack-Tool für `.vxplugin`-Pakete
+│   └── template/                   # Starter-Vorlage für Userplugins
+├── plugins/                        # Eingebaute Standard-Plugins (TypeScript)
 │   ├── no-track/
 │   ├── message-logger/
 │   ├── silent-typing/
 │   ├── experiments/
 │   └── client-theme-unlock/
 └── tools/
-    └── sigscan/               # Offline-Analyzer: Phoenix-Binary → offsets.json
+    └── sigscan/                    # Offline-Analyzer: Phoenix-Binary → signierte offsets.json
 ```
 
 ---
 
-## 5. Phasenplan & Meilensteine
+## 6. Phasenplan & Meilensteine
 
-### Phase 0: Erkundung, Machbarkeit & Go/No-Go (JETZT)
-Ziel dieser Phase ist es, alle technischen Unbekannten vor dem Schreiben der eigentlichen Architektur zu klären. Am Ende steht eine belastbare Go/No-Go-Entscheidung pro Plattform und die Wahl zwischen Proxy-Pfad und In-Process-Pfad für Schicht 1.
+### Phase 0: Dokumentation, Erkundung & Go/No-Go (AKTUELL)
+Vollständige Testanleitung siehe [recon/phase-0-runbook.md](recon/phase-0-runbook.md).
 
-- [ ] **Exp 0.1 — Umgebungsvariablen testen (`LIBDISCORD_*`):**  
-  Phoenix mit umgeleiteter `LIBDISCORD_API_BASE` und `LIBDISCORD_GATEWAY_URL` gegen einen lokalen Dummy-Server starten und prüfen, ob der Stable-Build diese Variablen respektiert (inkl. TLS/Certificate-Pinning-Check).
-- [ ] **Exp 0.2 — macOS Resign & Dylib-Injektion:**  
-  Eine isolierte Kopie von `phoenix-2.0.101321/Discord.app` erstellen, eine minimale Test-Dylib via `LC_LOAD_DYLIB` laden, ad-hoc neu signieren und exakt dokumentieren, was funktioniert und was bricht (Login, Keychain, Voice/DAVE, Crash-Handler, Updater).
-- [ ] **Exp 0.3 — Disassembly-PoC & automatisches Sigscanning:**  
-  In Ghidra oder Binary Ninja über die vorhandenen `.rs`-Pfad-Strings zwei Zielfunktionen lokalisieren:
-  1. Gateway-Event-Dispatch (oder REST-Request-Builder)
-  2. Mana-Theme-Token-Auflösung
-  Anschließend ein kleines Skript in `tools/sigscan/` bauen, das beide Funktionen automatisch anhand von Byte-Mustern/XRefs wiederfindet.
-- [ ] **Exp 0.4 — Integritätsprüfungen & Telemetrie prüfen:**  
-  Binary auf Anti-Tamper, Code-Signatur-Selbstprüfungen, Sentry/Errmon-Uploads und Crash-Reporting untersuchen.
-- [ ] **Exp 0.5 — Windows-Build-Analyse (sobald Windows-Umgebung verfügbar):**  
-  Aufbau der Windows-Phoenix-Installation prüfen (Executable, DLL-Suchpfad, Code-Signing, Debug-Strings, `version.dll`-Proxy-Test).
+- [x] Vollständige Architektur-, Spezifikations- und Recon-Dokumentation unter `docs/` anlegen.
+- [ ] **Exp 0.1 — `LIBDISCORD_*`-Umgebungsvariablen (macOS & Windows):** Test gegen lokalen Dummy-Server (HTTP/HTTPS, WebSocket, TLS/Pinning, `resume_gateway_url`, Kompression & Encoding-Format erfassen).
+- [ ] **Exp 0.2 — macOS Resign & Dylib-Injection:** Isolierte Kopie von `phoenix-2.0.101321/Discord.app` mit Test-Dylib (`LC_LOAD_DYLIB`) testen; Verhalten von Login, Keychain, Voice/DAVE und Crash-Handler protokollieren.
+- [ ] **Exp 0.3 — Windows Phoenix Recon & DLL-Proxy-PoC:** Windows-Installation analysieren (Verzeichnisstruktur, Updater, Signing, Strings) und minimalen `version.dll`-Proxy laden.
+- [ ] **Exp 0.4 — Disassembly-PoC & Sigscan:** Über `.rs`-Pfad-Strings in Ghidra/Binary Ninja (macOS ARM64 & Windows x64) Gateway-Dispatch und Mana-Token-Auflösung lokalisieren und ein reproduzierbares `sigscan`-Skript bauen.
+- [ ] **Exp 0.5 — Anti-Tamper, `exediff` & Telemetrie-Audit:** Integritätsprüfungen, Updater-Verhalten bei veränderten Dateien und Sentry/`errmon`-Endpunkte verifizieren.
 
-**Exit-Kriterium Phase 0:** Dokumentierter Recon-Bericht in `docs/recon/`, Entscheidung für Start-Plattform und Schicht-1-Architektur (Proxy vs. In-Process).
+**Exit-Kriterium Phase 0:** Dokumentierte Ergebnisse für macOS & Windows, klare Entscheidung für Schicht 1 (Proxy vs. In-Process) und bestätigte Injection-Pfade für beide Plattformen.
 
 ---
 
-### Phase 1: MVP — Lauffähiger Kern & Daten-Schicht
-- [ ] Cargo-Workspace & Grundstruktur anlegen (`voxcord-core`, `voxcord-net`, `voxcord-js`, `voxcord-ui`, `voxcord-loader`).
-- [ ] Loader + Safe-Mode + lokales Logging auf der primären Zielplattform.
-- [ ] Schicht 1 funktionsfähig: Gateway- und REST-Interception inkl. **NoTrack** (Analytics & Sentry blockiert).
-- [ ] QuickJS-Runtime (`voxcord-js`) mit `@voxcord/types` und Plugin-Lifecycle (`start`/`stop`, persistente Settings).
-- [ ] Begleitfenster (`voxcord-ui`) zur Plugin-Steuerung und Status-/Log-Anzeige.
-- [ ] Erste 5 eingebaute Plugins:
-  1. `NoTrack`
-  2. `MessageLogger`
-  3. `SilentTyping`
-  4. `Experiments`
-  5. `ClientThemeUnlock` (schaltet bestehende Nitro-Client-Themes lokal frei als erster Theme-Ersatz)
+### Phase 1: MVP — Lauffähiger Kern, Daten-Schicht & Plugin-Runtime
+- [ ] Cargo-Workspace, GPL-3.0-Lizenz, CI-Pipeline (macOS + Windows) und `voxcord-mock-discord` aufsetzen.
+- [ ] Schicht 0 auf **Windows** (DLL-Proxy) und **macOS** (gemäß Phase-0-Ergebnis) inkl. **Safe-Mode**, Boot-Counter und Multi-Channel-Erkennung.
+- [ ] Schicht 1 (`voxcord-net` + `voxcord-state`): REST/Gateway-Interception (mit Kompression/Encoding/Resume-Handling), State-Mirror und verpflichtendem **`NoTrack`** (Analytics & Sentry blockiert).
+- [ ] Schicht 3 (`voxcord-js` + `@voxcord/types`): QuickJS-Worker, Manifest/Capabilities, Timeout-Guard, Token-Redaction, `.vxplugin`-Loader.
+- [ ] Begleitfenster (`voxcord-ui`) über authentifiziertes lokales IPC für Plugin-Verwaltung, Settings, Status & Diagnose-Logs.
+- [ ] Erste 5 Standard-Plugins: `NoTrack`, `MessageLogger`, `SilentTyping`, `Experiments`, `ClientThemeUnlock`.
 
-**Exit-Kriterium Phase 1:** Ein Entwickler kann Voxcord installieren, Phoenix normal nutzen und eigene TypeScript-Plugins schreiben, die Gateway-Events und API-Requests manipulieren.
+**Exit-Kriterium Phase 1:** Voxcord läuft stabil auf macOS und Windows gegen Phoenix, überlebt Neustarts/Safe-Mode und führt eigene TypeScript-Plugins gegen Live- und Mock-Gateway aus.
 
 ---
 
 ### Phase 2: Theme-Engine (`voxcord-theme`)
-- [ ] Stabiler Hook auf den Mana-Token-Resolver (Schicht 2) mit automatischem Fallback bei unbekanntem Build.
-- [ ] Voxcord-Theme-Format (TOML/JSON) + Validierung + Token-Referenzliste.
-- [ ] CSS-Variablen-Importer für bestehende Vencord-/BetterDiscord-Themes.
-- [ ] Live-Reload beim Speichern von Theme-Dateien.
-- [ ] Theme-Picker & Token-Inspektor im Begleitfenster.
+- [ ] Schicht-2-Infrastruktur: Ed25519-signierte `offsets.json` + Runtime-Signaturprüfung + Graceful Degradation.
+- [ ] Mana-Token-Override (bevorzugt Data-Patch / Token-Resolver-Hook) auf macOS ARM64 und Windows x64.
+- [ ] Voxcord-Theme-Format (TOML/JSON), Token-Katalog und Validierung.
+- [ ] Vencord-/BetterDiscord-CSS-Variablen-Importer (`.theme.css` → `.toml`).
+- [ ] Live-Reload via File-Watcher + Theme-Manager im Begleitfenster.
 
-**Exit-Kriterium Phase 2:** Beliebige Farbpaletten lassen sich per TOML oder importierter `.theme.css` live auf die gesamte Phoenix-Oberfläche anwenden.
+**Exit-Kriterium Phase 2:** Farbpaletten lassen sich live per TOML oder importierter `.theme.css` auf beiden Plattformen auf die Phoenix-Oberfläche anwenden.
 
 ---
 
 ### Phase 3: Native UI-Integration
-- [ ] Integration der Voxcord-Einstellungen direkt in Phoenix' Settings-Navigation (`discord_desktop_user_settings`).
-- [ ] Plugin-UI-API für Kontextmenü-Einträge, Chatbar-Buttons und Custom-Badges.
-- [ ] Ausgewählte Layout-/Visibility-Toggles (z. B. unerwünschte Upsell-/Shop-Buttons ausblenden).
+- [ ] Eigener „Voxcord“-Bereich direkt in `discord_desktop_user_settings`.
+- [ ] Deklarative Plugin-UI-API: Kontextmenü-Einträge, Chatbar-Buttons, Custom-Badges.
+- [ ] Ausgewählte, wartbare Visibility-/Layout-Toggles (als Ersatz für typische CSS-Hide-Snippets).
 
 ---
 
 ### Phase 4: Automatisierung & Ökosystem
-- [ ] **Automatisierte Offset-CI:**  
-  Pipeline, die neue Phoenix-Builds (Stable, PTB, Canary) erkennt, `tools/sigscan` ausführt, die gefundenen Offsets verifiziert und eine signierte `offsets.json`-Datenbank veröffentlicht, die Voxcord beim Start automatisch nachlädt.
-- [ ] **Cross-Platform-Installer:** Ein-Klick-Installer für Windows, macOS und Linux mit Update-Erkennung und sauberem Deinstallationspfad.
-- [ ] **Community-Store & Dokumentation:** Kuratierte Plugin- & Theme-Registry, Entwickler-Docs, CLI zum Erstellen und Testen neuer Plugins.
+- [ ] **Automatisierte Offset-CI:** Erkennung neuer Phoenix-Builds (Stable, PTB, Canary; macOS + Windows + Linux) → automatischer `sigscan`-Lauf → Test → Ed25519-signierte Veröffentlichung der `offsets.json`.
+- [ ] **Cross-Platform-Installer:** Ein-Klick-GUI/CLI-Installer mit Auto-Re-Patch, Backup/Restore und sauberer Deinstallation.
+- [ ] **Community-Ökosystem:** Kuratierte Plugin- & Theme-Registry, Entwickler-Docs, `@voxcord/cli` zum Entwickeln & Verpacken eigener Plugins.
 
 ---
 
-## 6. Risiken, Gegenmaßnahmen & Rahmenbedingungen
+## 7. Risiken & Gegenmaßnahmen
 
-| Risiko | Bewertung | Gegenmaßnahme |
+| Risiko | Schwere | Gegenmaßnahme |
 |---|---|---|
-| **Hoher Update-Takt von Phoenix** (Build `101321` deutet auf sehr häufige Releases hin) | **Hoch** | Schicht 1 vom Binary-Layout entkoppeln; automatische Offset-CI ab Phase 4; Graceful Degradation statt Crash bei neuem Build |
-| **Abstürze & Telemetrie-Leaks** | **Hoch** | `NoTrack` & Sentry-Unterdrückung ab Tag 1 zwingend aktiv; Safe-Mode nach fehlgeschlagenem Start |
-| **Discord Terms of Service / Account-Sicherheit** | **Mittel–Hoch** | Strikte Policy gegen Selfbots, automatisiertes Senden/Spamming oder API-Missbrauch (orientiert an Vencords Richtlinien); rein clientseitige Modifikationen |
-| **Anti-Tamper / Integritätsprüfungen durch Discord** | **Mittel** | Proxy-Pfad (falls möglich) als unauffälligste Schicht-1-Option priorisieren; minimale, saubere Eingriffe; frühe Prüfung in Phase 0 |
-| **Rechtliche Grenzen** | **Mittel** | Niemals Discord-Binaries, Assets oder extrahierten Code weiterverteilen — ausschließlich lokale Patcher/Loader und eigene Clean-Room-Implementierungen. *(Hinweis: In Deutschland regelt § 69e UrhG Dekompilierung zur Interoperabilität unter engen Bedingungen — dies ist keine Rechtsberatung.)* |
-| **Markt-Timing** | **Niedrig (Chance)** | Solange der Electron-Fallback existiert, laufen Vencord/Vesktop weiter. Das gibt Vorlaufzeit, um Fundament und Architektur sauber aufzubauen, bevor Phoenix für alle ausgerollt und Electron abgeschaltet wird. |
+| **Hoher Update-Takt** (Build `101321`) | Hoch | Schicht 1 vom Binary-Layout entkoppeln; Graceful Degradation bei unbekanntem Build; automatisierte Offset-CI |
+| **Delta-Updater (`exediff`) bricht durch Binary-Patching** | Hoch | Windows: Original-`.exe` via DLL-Proxy unangetastet lassen; macOS: isolierte Kopie oder Proxy-Launcher statt In-Place-Patch |
+| **Rust-ABI-Instabilität bei Native Hooks** | Hoch | Data-/VTable-/FFI-Hooks statt fragiler `extern "Rust"`-Funktionshooks; zwingende Byte-Signaturprüfung vor Patch |
+| **Security: Malicious Plugins / kompromittierte Offsets** | Hoch | Ed25519-Signatur auf `offsets.json`; Manifest-Capabilities; strikte Token-Redaction in API & Logs |
+| **Crash-Telemetrie an Discord** | Hoch | `NoTrack` (Blockade von `/science`, Sentry, `errmon`) standardmäßig aktiv; Safe-Mode nach Fehlstart |
+| **Discord ToS / Account-Bans** | Mittel–Hoch | Strikte Policy gegen Selfbots & automatisierte Aktionen (wie Vencord); rein clientseitige Modifikationen |
+| **Rechtliches** | Mittel | Keine Distribution von Discord-Dateien/-Assets; lokales Patching; Clean-Room-Code; GPL-3.0 *(Hinweis: § 69e UrhG erlaubt Interoperabilitäts-Analyse unter Bedingungen — keine Rechtsberatung)* |
 
 ---
 
-## 7. Offene Entscheidungen
+## 8. Festgelegte Entscheidungen
 
-Vor Beginn der Implementierung (Phase 1) zu klären:
-
-1. **Primäre Zielplattform:** Start auf **Windows** (einfachste Injection, größter Markt — setzt Windows-PC oder VM voraus) oder **macOS** (direkt auf dem aktuellen Entwicklungsrechner, aber härtere Code-Signing-/Keychain-Hürden)?
-2. **Lizenzmodell:** Open Source unter **GPL-3.0** (wie Vencord — fördert Vertrauen in der Community bei einem Client-Mod) oder permissive Lizenz (MIT/Apache-2.0)?
-3. **Start von Phase 0:** Freigabe für **Experiment 0.1** (Test von `LIBDISCORD_API_BASE` / `LIBDISCORD_GATEWAY_URL` gegen einen lokalen Dummy-Server).
+- **Lizenz:** **GNU GPL v3.0** (wie Vencord — maximale Transparenz und Vertrauen im Modding-Ökosystem).
+- **Start-Plattformen:** **macOS (ARM64) und Windows (x64) parallel** (Linux architektonisch von Anfang an sauber mitgeplant).
+- **Vorgehensweise:** Zuerst vollständige Architektur- und Spezifikationsdokumentation in `docs/`, danach Phase-0-Experimente, danach erst Code-Implementierung.
 
 ---
 
-## 8. Quellen & Referenzen
+## 9. Quellen & Referenzen
 
 - [Discord Support: Discord Phönix mit Nitro-Frühzugriff](https://support.discord.com/hc/de/articles/45653406599575-So-probierst-du-Discord-Ph%C3%B6nix-mit-Nitro-Fr%C3%BChzugriff-aus#h_what_is_discord_phoenix)
 - [Vencord (GitHub)](https://github.com/Vendicated/Vencord)
