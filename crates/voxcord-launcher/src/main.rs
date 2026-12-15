@@ -55,12 +55,6 @@ enum Commands {
     },
     /// Query a live running Voxcord session over authenticated local IPC.
     Status,
-    /// Start the local-only authenticated Companion Settings Dashboard (`127.0.0.1`).
-    Ui {
-        /// Loopback port for the Companion UI dashboard.
-        #[arg(long, default_value_t = 18445)]
-        port: u16,
-    },
     /// Manage Voxcord's persistent `config.toml`.
     Config {
         #[command(subcommand)]
@@ -101,9 +95,6 @@ enum Commands {
         /// Disable NoTrack telemetry blocking (enabled by default).
         #[arg(long)]
         disable_notrack: bool,
-        /// Also start the local Companion Settings Dashboard on `127.0.0.1:18445`.
-        #[arg(long)]
-        ui: bool,
         /// Launch the opt-in themed macOS APFS clone (created by `voxcord themes apply`).
         #[arg(long)]
         themed: bool,
@@ -318,7 +309,6 @@ async fn main() -> Result<()> {
             plugins_dir,
         } => cmd_doctor(&paths, &channel, plugins_dir),
         Commands::Status => cmd_status(&paths).await,
-        Commands::Ui { port } => cmd_ui(&paths, port).await,
         Commands::Config { action } => cmd_config(&paths, action),
         Commands::Ca { action } => cmd_ca(&paths, action),
         Commands::Plugins {
@@ -332,7 +322,6 @@ async fn main() -> Result<()> {
             plugins_dir,
             no_launch,
             disable_notrack,
-            ui,
             themed,
             phoenix_bin,
         } => {
@@ -344,7 +333,6 @@ async fn main() -> Result<()> {
                     plugins_dir,
                     no_launch,
                     disable_notrack,
-                    enable_ui: ui,
                     themed,
                     phoenix_bin,
                 },
@@ -458,23 +446,6 @@ async fn cmd_status(paths: &VoxcordPaths) -> Result<()> {
         .context("No active Voxcord session found (missing or unreadable ipc.token)")?;
     let status = client.call("voxcord.status", Value::Null).await?;
     println!("{}", serde_json::to_string_pretty(&status)?);
-    Ok(())
-}
-
-async fn cmd_ui(paths: &VoxcordPaths, port: u16) -> Result<()> {
-    let ui = start_ui_server(UiConfig {
-        port,
-        ipc_token_path: paths.ipc_token.clone(),
-        config_path: paths.config_file.clone(),
-        themes_dirs: resolve_theme_dirs(paths),
-        user_themes_dir: paths.themes_dir.clone(),
-    })
-    .await
-    .context("failed to start Voxcord Companion UI")?;
-    println!("Voxcord Companion Dashboard running at {}", ui.url());
-    println!("Press Ctrl+C to stop.");
-    tokio::signal::ctrl_c().await?;
-    ui.shutdown().await;
     Ok(())
 }
 
@@ -692,7 +663,7 @@ fn cmd_themes(paths: &VoxcordPaths, action: ThemeAction) -> Result<()> {
                 report.tokens_patched,
                 report.target_themes
             );
-            println!("     Launch with: voxcord run --themed --ui");
+            println!("     Launch with: voxcord run --themed");
         }
         ThemeAction::Validate { file } => {
             let doc = ThemeDocument::load_from_file(&file)
@@ -746,7 +717,6 @@ struct RunOptions {
     plugins_dir: Option<PathBuf>,
     no_launch: bool,
     disable_notrack: bool,
-    enable_ui: bool,
     themed: bool,
     phoenix_bin: Option<PathBuf>,
 }
@@ -857,7 +827,6 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
         plugins_dir,
         no_launch,
         disable_notrack,
-        enable_ui,
         themed,
         phoenix_bin,
     } = opts;
@@ -971,7 +940,9 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
         "Voxcord Layer 1 runtime ready"
     );
 
-    let ui_server = if enable_ui || themed {
+    // The settings-panel server only exists to back the in-Discord panel, which lives in the
+    // themed clone (that's where the native VOXCORD settings category is injected).
+    let ui_server = if themed {
         let ui = start_ui_server(UiConfig {
             port: 18445,
             ipc_token_path: paths.ipc_token.clone(),
@@ -980,8 +951,8 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
             user_themes_dir: paths.themes_dir.clone(),
         })
         .await
-        .context("failed to start Companion UI dashboard")?;
-        tracing::info!(url = %ui.url(), "Voxcord Companion Dashboard available");
+        .context("failed to start the settings-panel server")?;
+        tracing::info!(url = %ui.url(), "Voxcord settings-panel server ready");
         Some(ui)
     } else {
         None

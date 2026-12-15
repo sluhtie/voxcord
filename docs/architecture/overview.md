@@ -34,7 +34,7 @@ flowchart LR
         LocalProxy["Local HTTP/WS Proxy (127.0.0.1)"]
     end
 
-    subgraph UIProc["Separate Process: voxcord-ui (Companion Window)"]
+    subgraph UIProc["voxcord-ui (loopback backend for the in-Discord settings panel)"]
         GPUIWindow["Open-Source GPUI Settings & Log Window"]
     end
 

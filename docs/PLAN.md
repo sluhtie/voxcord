@@ -1,6 +1,6 @@
 # Voxcord — Architecture & Development Plan
 
-> **Status:** Phases 0–3 implemented (macOS). 8-crate Rust workspace, authenticated IPC, Safe Mode, Companion UI, QuickJS plugins, TOML theme engine + CSS importer, isolated APFS clone + Mana theme applier, and a native **VOXCORD** settings category whose pages are shown via an **embedded panel (`WKWebView`)** seated inside Discord's settings — the approach `main` builds, chosen so the pages can be designed freely as HTML. Cross-platform CI & security audit active.
+> **Status:** Phases 0–3 implemented (macOS). 8-crate Rust workspace, authenticated IPC, Safe Mode, QuickJS plugins, TOML theme engine + CSS importer, isolated APFS clone + Mana theme applier, and a native **VOXCORD** settings category whose pages are shown via an **embedded panel (`WKWebView`)** seated inside Discord's settings — the approach `main` builds, chosen so the pages can be designed freely as HTML. Cross-platform CI & security audit active.
 >
 > **Branch:** a fully native, GPUI-rendered settings-content prototype (no `WKWebView`) lives on the `native-settings` branch (see its `docs/recon/phase-3b-native-content.md`); `main` ships the embeddable-panel approach.  
 > **Date:** December 15, 2026  
@@ -74,7 +74,7 @@ flowchart TD
     subgraph S3["Layer 3: Plugin Runtime, SDK & UI"]
         Plugins["Sandboxed TS/JS Plugins (QuickJS Worker)"]
         SDK["@voxcord/types + Manifest/Capabilities"]
-        UI["Voxcord Settings UI (GPUI Companion / Later Native)"]
+        UI["Voxcord Settings (VOXCORD category + embedded panel inside Discord)"]
     end
 
     subgraph S2["Layer 2: Native Hooks & Theme Engine"]
@@ -109,7 +109,7 @@ flowchart TD
 | **Layer 0** | `voxcord-installer`, `voxcord-loader` | Build discovery (Stable/PTB/Canary), injection/launch, `exediff` updater protection, Safe Mode | Medium (OS/launcher dependent) |
 | **Layer 1** | `voxcord-net`, `voxcord-state` | REST/Gateway interception (`zstd`/`zlib`, ETF/JSON/Protobuf, `resume_gateway_url`), state mirror, `NoTrack` | **High** (protocol-bound) |
 | **Layer 2** | `voxcord-core`, `voxcord-theme` | Ed25519-signed offsets, runtime byte verification, Rust-ABI-safe hooks/data patches, Mana theme engine | **Low** (build-dependent, graceful fallback) |
-| **Layer 3** | `voxcord-js`, `voxcord-ui`, `@voxcord/types` | QuickJS worker with timeouts & capabilities, token redaction, GPUI companion window over authenticated IPC | **High** (owned API boundary) |
+| **Layer 3** | `voxcord-js`, `voxcord-ui`, `@voxcord/types` | QuickJS worker with timeouts & capabilities, token redaction, in-Discord settings panel backed by a loopback server over authenticated IPC | **High** (owned API boundary) |
 
 ### Key Architectural Decisions
 
@@ -145,7 +145,7 @@ voxcord/
 │   ├── voxcord-state/              # In-memory LRU & SQLite state mirror (messages/users/guilds)
 │   ├── voxcord-theme/              # Mana token overrides, TOML parser, CSS importer, live reload
 │   ├── voxcord-js/                 # QuickJS worker (rquickjs), capabilities, timeouts, bridge
-│   ├── voxcord-ui/                 # Companion window (open-source GPUI) + IPC client
+│   ├── voxcord-ui/                 # Loopback backend + page for the in-Discord settings panel
 │   └── voxcord-mock-discord/       # Mock REST & Gateway server for automated testing
 ├── sdk/
 │   ├── types/                      # @voxcord/types TypeScript definitions
@@ -184,7 +184,7 @@ Full experimental instructions live in [recon/phase-0-runbook.md](recon/phase-0-
 - [ ] Layer 0 on **Windows** (DLL proxy) and **macOS** (per Phase 0 outcome) with **Safe Mode**, boot counter, and multi-channel discovery.
 - [ ] Layer 1 (`voxcord-net` + `voxcord-state`): REST/Gateway interception (compression/encoding/resume), state mirror, and always-on **`NoTrack`** (analytics & Sentry blocked).
 - [ ] Layer 3 (`voxcord-js` + `@voxcord/types`): QuickJS worker, manifest capabilities, 25 ms timeout guard, token redaction, `.vxplugin` loader.
-- [ ] Companion window (`voxcord-ui`) over authenticated local IPC for plugin toggles, settings, status, and redacted logs.
+- [x] Settings UI over authenticated local IPC (plugin toggles, themes, status) — shipped as the in-Discord embedded panel; the separate companion window / standalone browser dashboard was dropped.
 - [ ] First 5 built-in plugins: `NoTrack`, `MessageLogger`, `SilentTyping`, `Experiments`, `ClientThemeUnlock`.
 
 **Phase 1 Exit Criteria:** Voxcord runs reliably on macOS and Windows against Phoenix, survives crashes via Safe Mode, and executes custom TypeScript plugins against both live and mock gateways.

@@ -1,9 +1,13 @@
-//! Local-only authenticated Companion Settings Dashboard (`voxcord-ui`).
+//! Local-only backend for Voxcord's in-Discord settings panel (`voxcord-ui`).
+//!
+//! The macOS settings integration mounts a `WKWebView` inside Discord's settings modal and loads
+//! the page from this server (`/?embedded=1&tab=…`). There is no standalone browser dashboard:
+//! `/` without `embedded=1` returns 404.
 //!
 //! Security model:
 //! - Strictly bound to `127.0.0.1` (never `0.0.0.0`).
 //! - API mutations & reads require a per-session 256-bit `X-Voxcord-Token` header
-//!   embedded only in the loopback HTML document served at `/`.
+//!   embedded only in the loopback HTML document served to the panel.
 //! - Talks to the running Voxcord instance over `voxcord-core`'s authenticated IPC.
 
 use std::fs;
@@ -46,7 +50,7 @@ pub struct UiConfig {
     pub user_themes_dir: PathBuf,
 }
 
-/// Running handle to the local Companion UI server.
+/// Running handle to the local settings-panel server.
 pub struct RunningUiServer {
     pub addr: SocketAddr,
     pub ui_token: String,
@@ -88,7 +92,10 @@ fn build_embedded_theme_style(config_path: &Path, themes_dirs: &[PathBuf]) -> St
     else {
         return String::new();
     };
-    let Some(entry) = discover_themes(themes_dirs).into_iter().find(|t| t.id == active) else {
+    let Some(entry) = discover_themes(themes_dirs)
+        .into_iter()
+        .find(|t| t.id == active)
+    else {
         return String::new();
     };
     let Ok(compiled) = ThemeDocument::load_from_file(&entry.path).and_then(|d| d.compile()) else {
@@ -111,12 +118,30 @@ fn build_embedded_theme_style(config_path: &Path, themes_dirs: &[PathBuf]) -> St
 
     // Backgrounds: the settings CONTENT area is `background-base-low` (the sidebar is one step
     // darker, `-lower`); inputs/code one step darker again.
-    add("--dc-bg", &["background-base-low", "chat-background", "background-base-lower"]);
+    add(
+        "--dc-bg",
+        &[
+            "background-base-low",
+            "chat-background",
+            "background-base-lower",
+        ],
+    );
     add(
         "--dc-elev",
-        &["background-surface-higher", "background-surface-high", "background-mod-subtle"],
+        &[
+            "background-surface-higher",
+            "background-surface-high",
+            "background-mod-subtle",
+        ],
     );
-    add("--dc-input", &["background-base-lower", "background-base-lowest", "background-base-low"]);
+    add(
+        "--dc-input",
+        &[
+            "background-base-lower",
+            "background-base-lowest",
+            "background-base-low",
+        ],
+    );
     add("--dc-divider", &["border-subtle"]);
     // Text.
     add("--dc-text", &["text-strong", "text-default"]);
@@ -126,11 +151,18 @@ fn build_embedded_theme_style(config_path: &Path, themes_dirs: &[PathBuf]) -> St
     // Accent (blurple -> theme accent) and the "on" toggle color.
     add(
         "--dc-brand",
-        &["text-brand", "background-brand", "control-primary-background-default"],
+        &[
+            "text-brand",
+            "background-brand",
+            "control-primary-background-default",
+        ],
     );
     add(
         "--dc-brand-hover",
-        &["control-primary-background-hover", "interactive-accent-background-active"],
+        &[
+            "control-primary-background-hover",
+            "interactive-accent-background-active",
+        ],
     );
     add("--dc-green", &["background-feedback-positive"]);
     add("--dc-off", &["text-muted"]);
@@ -141,7 +173,7 @@ fn build_embedded_theme_style(config_path: &Path, themes_dirs: &[PathBuf]) -> St
     format!("<style id=\"voxcord-embedded-theme\">:root{{{decls}}}</style>")
 }
 
-/// Starts the Companion Settings Dashboard bound strictly to `127.0.0.1:<port>`.
+/// Starts the settings-panel server bound strictly to `127.0.0.1:<port>`.
 pub async fn start_ui_server(config: UiConfig) -> Result<RunningUiServer, UiError> {
     let mut raw = [0u8; 32];
     getrandom::getrandom(&mut raw).map_err(|e| UiError::Random(e.to_string()))?;
@@ -171,7 +203,7 @@ pub async fn start_ui_server(config: UiConfig) -> Result<RunningUiServer, UiErro
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let task = tokio::spawn(async move {
-        tracing::info!(url = %format!("http://{addr}"), "voxcord-ui companion dashboard listening");
+        tracing::info!(url = %format!("http://{addr}"), "voxcord-ui settings-panel server listening");
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -236,7 +268,12 @@ async fn handle_http(mut stream: TcpStream, shared: Arc<SharedUi>) -> io::Result
         stream.read_exact(&mut body).await?;
     }
 
-    if method == "GET" && path == "/" {
+    // The page is only for the embedded in-Discord panel; a plain browser visit gets 404.
+    let embedded = raw_path
+        .split_once('?')
+        .map(|(_, q)| q.split('&').any(|kv| kv == "embedded=1"))
+        .unwrap_or(false);
+    if method == "GET" && path == "/" && embedded {
         return write_resp(
             &mut stream,
             200,
@@ -244,6 +281,11 @@ async fn handle_http(mut stream: TcpStream, shared: Arc<SharedUi>) -> io::Result
             shared.html.as_bytes(),
         )
         .await;
+    }
+
+    // Nothing else is served outside the API (no standalone browser dashboard).
+    if !path.starts_with("/api/") {
+        return write_json(&mut stream, 404, &json!({ "error": "not found" })).await;
     }
 
     // All /api/* endpoints require the per-session X-Voxcord-Token header
@@ -478,7 +520,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn companion_ui_serves_dashboard_and_enforces_token() {
+    async fn settings_panel_server_serves_embedded_page_and_enforces_token() {
         let dir = std::env::temp_dir().join(format!("voxcord-ui-test-{}", std::process::id()));
         let srv = start_ui_server(UiConfig {
             port: 0,
@@ -490,15 +532,24 @@ mod tests {
         .await
         .unwrap();
 
-        // 1. Dashboard HTML served on /
+        // 1. Panel HTML served only to the embedded panel (/?embedded=1)
         let mut s1 = TcpStream::connect(srv.addr).await.unwrap();
-        s1.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        s1.write_all(b"GET /?embedded=1&tab=plugins HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
             .await
             .unwrap();
         let mut out1 = String::new();
         s1.read_to_string(&mut out1).await.unwrap();
         assert!(out1.starts_with("HTTP/1.1 200 OK"));
-        assert!(out1.contains("VOXCORD"));
+        assert!(out1.contains("embed-topbar"));
+
+        // 1b. No standalone browser dashboard: plain / is 404
+        let mut s1b = TcpStream::connect(srv.addr).await.unwrap();
+        s1b.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out1b = String::new();
+        s1b.read_to_string(&mut out1b).await.unwrap();
+        assert!(out1b.starts_with("HTTP/1.1 404"));
 
         // 2. Unauthorized API request rejected with 401
         let mut s2 = TcpStream::connect(srv.addr).await.unwrap();
