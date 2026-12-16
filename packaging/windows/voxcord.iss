@@ -57,14 +57,6 @@ Name: "{autodesktop}\Voxcord"; Filename: "{app}\voxcord-app.exe"; Tasks: desktop
 Filename: "{app}\voxcord-app.exe"; Parameters: "--restart-service"; Flags: runhidden waituntilterminated
 Filename: "{app}\voxcord-app.exe"; Description: "Open Voxcord"; Flags: nowait postinstall skipifsilent
 
-[UninstallRun]
-; Removes the background service, then stops Voxcord (Discord quits) and removes the certificate
-; trust and Voxcord's data about Discord (Windows asks to confirm the certificate removal).
-Filename: "{app}\voxcord-app.exe"; Parameters: "--remove"; Flags: runhidden waituntilterminated; RunOnceId: "VoxcordRemoveService"
-Filename: "{app}\voxcord.exe"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "VoxcordUninstall"; Check: not UninstallSilent
-; Silent uninstall: no Windows prompt. The private key is deleted, so a leftover trust entry is inert.
-Filename: "{app}\voxcord.exe"; Parameters: "uninstall --silent"; Flags: runhidden waituntilterminated; RunOnceId: "VoxcordUninstallSilent"; Check: UninstallSilent
-
 [UninstallDelete]
 ; Web view data of older builds lived next to the app.
 Type: filesandordirs; Name: "{app}\voxcord-app.exe.WebView2"
@@ -81,4 +73,24 @@ begin
   if FileExists(ExpandConstant('{app}\voxcord.exe')) then
     Exec(ExpandConstant('{app}\voxcord.exe'), 'stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
+end;
+
+// Runs right before uninstall deletes files: removes the background service, stops any running
+// Voxcord session, and cleans up certificate trust / private key (skipping OS prompts when silent).
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if FileExists(ExpandConstant('{app}\voxcord-app.exe')) then
+      Exec(ExpandConstant('{app}\voxcord-app.exe'), '--remove', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if FileExists(ExpandConstant('{app}\voxcord.exe')) then
+    begin
+      if UninstallSilent then
+        Exec(ExpandConstant('{app}\voxcord.exe'), 'uninstall --silent', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+      else
+        Exec(ExpandConstant('{app}\voxcord.exe'), 'uninstall', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    end;
+  end;
 end;
