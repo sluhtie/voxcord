@@ -10,14 +10,11 @@ description = "Layer 1 local TLS proxy, NoTrack privacy blocker, and Discord Gat
 workspace = true
 
 [dependencies]
-bytes.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
-http.workspace = true
 httparse.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true

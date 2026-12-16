@@ -53,9 +53,3 @@ pub trait NetInterceptor: Send + Sync {
         HttpAction::Pass
     }
 }
-
-/// No-op interceptor used when running proxy-only without plugins.
-#[derive(Debug, Default)]
-pub struct NoopInterceptor;
-
-impl NetInterceptor for NoopInterceptor {}

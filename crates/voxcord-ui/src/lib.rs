@@ -1,8 +1,8 @@
 //! Local-only backend for Voxcord's in-Discord settings panel (`voxcord-ui`).
 //!
-//! The macOS settings integration mounts a `WKWebView` inside Discord's settings modal and loads
-//! the page from this server (`/?embedded=1&tab=…`). There is no standalone browser dashboard:
-//! `/` without `embedded=1` returns 404.
+//! The native settings integration mounts a web view inside Discord's settings modal (`WKWebView`
+//! on macOS, `WebView2` on Windows) and loads the page from this server (`/?embedded=1&tab=…`).
+//! There is no standalone browser dashboard: `/` without `embedded=1` returns 404.
 //!
 //! Security model:
 //! - Strictly bound to `127.0.0.1` (never `0.0.0.0`).
@@ -71,6 +71,8 @@ impl RunningUiServer {
 
 struct SharedUi {
     token: String,
+    /// Panel HTML with the session token filled in; the theme `<style>` placeholder is
+    /// substituted per request (see [`render_panel_html`]).
     html: String,
     ipc_token_path: PathBuf,
     config_path: PathBuf,
@@ -127,14 +129,6 @@ fn build_embedded_theme_style(config_path: &Path, themes_dirs: &[PathBuf]) -> St
         ],
     );
     add(
-        "--dc-elev",
-        &[
-            "background-surface-higher",
-            "background-surface-high",
-            "background-mod-subtle",
-        ],
-    );
-    add(
         "--dc-input",
         &[
             "background-base-lower",
@@ -173,6 +167,17 @@ fn build_embedded_theme_style(config_path: &Path, themes_dirs: &[PathBuf]) -> St
     format!("<style id=\"voxcord-embedded-theme\">:root{{{decls}}}</style>")
 }
 
+/// Renders the panel page with the CURRENT active theme's palette. Computed per request (not once
+/// at server start): applying a theme restarts Discord but not this process, so a cached style
+/// would leave the reopened panel in the previous theme's colors. Cheap: one config read plus a
+/// scan/compile of the theme `.toml` files.
+fn render_panel_html(shared: &SharedUi) -> String {
+    let theme_style = build_embedded_theme_style(&shared.config_path, &shared.themes_dirs);
+    shared
+        .html
+        .replace("<!--__VOXCORD_THEME_VARS__-->", &theme_style)
+}
+
 /// Starts the settings-panel server bound strictly to `127.0.0.1:<port>`.
 pub async fn start_ui_server(config: UiConfig) -> Result<RunningUiServer, UiError> {
     let mut raw = [0u8; 32];
@@ -189,11 +194,8 @@ pub async fn start_ui_server(config: UiConfig) -> Result<RunningUiServer, UiErro
     .await?;
     let addr = listener.local_addr()?;
 
-    let theme_style = build_embedded_theme_style(&config.config_path, &config.themes_dirs);
     let shared = Arc::new(SharedUi {
-        html: DASHBOARD_HTML
-            .replace("__VOXCORD_UI_TOKEN__", &token)
-            .replace("<!--__VOXCORD_THEME_VARS__-->", &theme_style),
+        html: DASHBOARD_HTML.replace("__VOXCORD_UI_TOKEN__", &token),
         token: token.clone(),
         ipc_token_path: config.ipc_token_path,
         config_path: config.config_path,
@@ -274,11 +276,12 @@ async fn handle_http(mut stream: TcpStream, shared: Arc<SharedUi>) -> io::Result
         .map(|(_, q)| q.split('&').any(|kv| kv == "embedded=1"))
         .unwrap_or(false);
     if method == "GET" && path == "/" && embedded {
+        let html = render_panel_html(&shared);
         return write_resp(
             &mut stream,
             200,
             "text/html; charset=utf-8",
-            shared.html.as_bytes(),
+            html.as_bytes(),
         )
         .await;
     }
@@ -400,29 +403,6 @@ async fn handle_http(mut stream: TcpStream, shared: Arc<SharedUi>) -> io::Result
                 Err(e) => write_json(&mut stream, 503, &json!({ "error": e.to_string() })).await,
             }
         }
-        ("POST", "/api/themes/select") => {
-            let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let id = payload
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
-            match VoxcordConfig::load_or_default(&shared.config_path) {
-                Ok(mut cfg) => {
-                    cfg.active_theme = id.clone();
-                    match cfg.save_atomic(&shared.config_path) {
-                        Ok(()) => {
-                            write_json(&mut stream, 200, &json!({ "active_theme": id })).await
-                        }
-                        Err(e) => {
-                            write_json(&mut stream, 500, &json!({ "error": e.to_string() })).await
-                        }
-                    }
-                }
-                Err(e) => write_json(&mut stream, 500, &json!({ "error": e.to_string() })).await,
-            }
-        }
         ("POST", "/api/themes/import-css") => {
             let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let css = payload.get("css").and_then(Value::as_str).unwrap_or("");
@@ -519,9 +499,20 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 mod tests {
     use super::*;
 
+    async fn get_panel(addr: SocketAddr) -> String {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /?embedded=1&tab=plugins HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        out
+    }
+
     #[tokio::test]
     async fn settings_panel_server_serves_embedded_page_and_enforces_token() {
         let dir = std::env::temp_dir().join(format!("voxcord-ui-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         let srv = start_ui_server(UiConfig {
             port: 0,
             ipc_token_path: dir.join("ipc.token"),
@@ -532,15 +523,27 @@ mod tests {
         .await
         .unwrap();
 
-        // 1. Panel HTML served only to the embedded panel (/?embedded=1)
-        let mut s1 = TcpStream::connect(srv.addr).await.unwrap();
-        s1.write_all(b"GET /?embedded=1&tab=plugins HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-            .await
-            .unwrap();
-        let mut out1 = String::new();
-        s1.read_to_string(&mut out1).await.unwrap();
+        // 1. Panel HTML served only to the embedded panel (/?embedded=1); no theme yet -> stock look
+        let out1 = get_panel(srv.addr).await;
         assert!(out1.starts_with("HTTP/1.1 200 OK"));
         assert!(out1.contains("embed-topbar"));
+        assert!(!out1.contains("voxcord-embedded-theme"));
+
+        // 1a. A theme applied while the server keeps running is picked up on the next page load
+        fs::create_dir_all(dir.join("themes")).unwrap();
+        fs::write(
+            dir.join("themes").join("sample.toml"),
+            "schema_version = 1\n[meta]\nid = \"sample\"\nname = \"Sample\"\nbase = \"darker\"\n[tokens]\nbackground-base-low = \"#112233\"\n",
+        )
+        .unwrap();
+        let cfg = VoxcordConfig {
+            active_theme: Some("sample".to_string()),
+            ..VoxcordConfig::default()
+        };
+        cfg.save_atomic(&dir.join("config.toml")).unwrap();
+        let out1a = get_panel(srv.addr).await;
+        assert!(out1a.contains("voxcord-embedded-theme"));
+        assert!(out1a.contains("--dc-bg:#112233;"));
 
         // 1b. No standalone browser dashboard: plain / is 404
         let mut s1b = TcpStream::connect(srv.addr).await.unwrap();
@@ -577,5 +580,6 @@ mod tests {
         assert!(out3.contains("background-base-low"));
 
         srv.shutdown().await;
+        let _ = fs::remove_dir_all(&dir);
     }
 }

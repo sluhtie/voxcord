@@ -19,9 +19,8 @@ build/
 *.cer
 ipc.token
 boot.lock
-state.db
-state.db-wal
-state.db-shm
+# Fallback data dir (cwd/.voxcord) when no platform data dir is available
+/.voxcord/
 .env
 .env.*
 

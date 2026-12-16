@@ -11,9 +11,7 @@ pub use codec::{
     decode_payload, encode_payload, etf_decode, etf_encode, CodecError, GatewayCompression,
     GatewayEncoding, StreamCompressor, StreamDecompressor,
 };
-pub use interceptor::{
-    GatewayAction, HttpAction, InterceptedHttpRequest, NetInterceptor, NoopInterceptor,
-};
+pub use interceptor::{GatewayAction, HttpAction, InterceptedHttpRequest, NetInterceptor};
 pub use notrack::{
     check_notrack, is_immutable_sensitive_route, redact_headers, redact_log_text,
     should_intercept_host, NoTrackConfig, SyntheticResponse,

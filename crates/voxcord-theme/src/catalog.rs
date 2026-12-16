@@ -1,4 +1,4 @@
-//! Discovery, file-change watching, and exact-length Mana JSON catalog patching.
+//! Theme discovery and exact-length Mana JSON catalog patching.
 //!
 //! Grounded in Phase 0 Experiment 0.4 (`docs/recon/exp-0.4-results.md`):
 //! Discord Phoenix embeds a 4-theme Mana JSON catalog (`dark`, `light`, `midnight`,
@@ -9,14 +9,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::PathBuf;
 
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::color::RgbaColor;
-use crate::theme::{CompiledTheme, ThemeDocument, ThemeError};
+use crate::theme::{CompiledTheme, ThemeDocument};
 
 #[derive(Debug, Error)]
 pub enum CatalogError {
@@ -93,37 +92,6 @@ pub fn discover_themes(dirs: &[PathBuf]) -> Vec<DiscoveredTheme> {
         }
     }
     by_id.into_values().collect()
-}
-
-/// Lightweight modification-time watcher for live theme recompilation without background threads.
-#[derive(Debug, Clone)]
-pub struct ThemeWatcher {
-    path: PathBuf,
-    last_modified: Option<SystemTime>,
-}
-
-impl ThemeWatcher {
-    pub fn new(path: PathBuf) -> Self {
-        let last_modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
-        Self {
-            path,
-            last_modified,
-        }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Returns `Some(Ok(CompiledTheme))` if the file changed on disk since the last check.
-    pub fn poll_reload(&mut self) -> Option<Result<CompiledTheme, ThemeError>> {
-        let current = fs::metadata(&self.path).and_then(|m| m.modified()).ok()?;
-        if self.last_modified == Some(current) {
-            return None;
-        }
-        self.last_modified = Some(current);
-        Some(ThemeDocument::load_from_file(&self.path).and_then(|doc| doc.compile()))
-    }
 }
 
 /// Summary produced after patching the embedded Mana JSON catalog in a cloned Phoenix binary.
@@ -531,8 +499,9 @@ text-default = "#cdd6f4"
     }
 
     #[test]
-    fn discovers_and_watches_theme_file() {
-        let dir = std::env::temp_dir().join(format!("voxcord-theme-watch-{}", std::process::id()));
+    fn discovers_theme_file() {
+        let dir =
+            std::env::temp_dir().join(format!("voxcord-theme-discover-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("sample.toml");
@@ -545,9 +514,6 @@ text-default = "#cdd6f4"
         let found = discover_themes(std::slice::from_ref(&dir));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, "sample");
-
-        let mut watcher = ThemeWatcher::new(file.clone());
-        assert!(watcher.poll_reload().is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

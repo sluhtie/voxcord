@@ -5,100 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Voxcord Settings</title>
 <style>
-  :root {
-    --void: #090b10;
-    --obsidian: #0f131d;
-    --card: #151b28;
-    --border: #253047;
-    --text: #e8ecf5;
-    --sub: #9ca7bf;
-    --muted: #64708a;
-    --indigo: #6366f1;
-    --indigo-soft: rgba(99, 102, 241, 0.16);
-    --ember: #ff6b4a;
-    --emerald: #10b981;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-    background: var(--void);
-    color: var(--text);
-    min-height: 100vh;
-  }
-  main { max-width: 1060px; margin: 28px auto; padding: 0 24px 60px; display: grid; gap: 22px; }
-  section {
-    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
-    padding: 20px 22px;
-  }
-  section h2 { margin: 0 0 14px; font-size: 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .plugin-list, .theme-list { display: grid; gap: 10px; }
-  .plugin, .theme-card {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    background: var(--obsidian); border: 1px solid var(--border); border-radius: 12px;
-    padding: 14px 16px;
-  }
-  .theme-card.active { border-color: var(--indigo); box-shadow: 0 0 0 1px rgba(99,102,241,0.35); }
-  .plugin-info h3, .theme-info h3 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .plugin-info p, .theme-info p { margin: 4px 0 6px; font-size: 13px; color: var(--sub); }
-  .swatches { display: flex; gap: 6px; margin-top: 6px; }
-  .swatch {
-    width: 18px; height: 18px; border-radius: 50%;
-    border: 1px solid rgba(255,255,255,0.22);
-    box-shadow: 0 1px 4px rgba(0,0,0,0.4);
-  }
-  .caps { display: flex; flex-wrap: wrap; gap: 6px; }
-  .cap {
-    font-size: 11px; padding: 2px 8px; border-radius: 6px;
-    background: var(--indigo-soft); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.3);
-  }
-  button.toggle {
-    cursor: pointer; border: none; border-radius: 999px; width: 48px; height: 26px;
-    background: #334155; position: relative; transition: background 0.2s; flex-shrink: 0;
-  }
-  button.toggle.on { background: var(--indigo); }
-  button.toggle::after {
-    content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
-    border-radius: 50%; background: #fff; transition: transform 0.2s;
-  }
-  button.toggle.on::after { transform: translateX(22px); }
-  textarea {
-    width: 100%; min-height: 120px; background: var(--obsidian); color: var(--text);
-    border: 1px solid var(--border); border-radius: 10px; padding: 12px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
-  }
-  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
-  .btn {
-    cursor: pointer; border: none; border-radius: 10px; padding: 9px 16px;
-    background: linear-gradient(135deg, var(--indigo), #4f46e5); color: #fff;
-    font-weight: 600; font-size: 13px; white-space: nowrap;
-  }
-  .btn.secondary {
-    background: var(--obsidian); border: 1px solid var(--border); color: var(--text);
-  }
-  .btn.sm { padding: 6px 12px; font-size: 12px; }
-  .btn:disabled { opacity: 0.5; cursor: wait; }
-  .banner {
-    display: none; padding: 10px 14px; border-radius: 10px; margin-bottom: 12px;
-    font-size: 13px; background: rgba(16,185,129,0.14); color: #6ee7b7;
-    border: 1px solid rgba(16,185,129,0.35);
-  }
-  .banner.err { background: rgba(255,107,74,0.16); color: #fca5a5; border-color: rgba(255,107,74,0.4); }
-  pre {
-    background: var(--obsidian); border: 1px solid var(--border); border-radius: 10px;
-    padding: 12px; overflow: auto; font-size: 12px; color: #c7d2fe; max-height: 260px;
-  }
-  .muted { color: var(--muted); font-size: 12px; }
-
-  /* ============================================================
-     EMBEDDED MODE — rendered inside Discord Phoenix's own Settings
-     content pane. Styled to be indistinguishable from a native
-     Discord settings page (Mana "darker"): flat sections, Discord
-     dividers, Discord-green toggles, native typography & spacing.
-     ============================================================ */
+  /* Rendered inside Discord Phoenix's own Settings content pane (WKWebView on macOS, WebView2 on
+     Windows). Styled to be indistinguishable from a native Discord settings page (Mana
+     "darker"): flat sections, Discord dividers, Discord-green toggles, native typography &
+     spacing. The UI server overrides the --dc-* palette with the active Voxcord theme. */
   :root {
     --dc-bg: #1a1b1e;          /* settings content background          */
-    --dc-elev: #232428;        /* slightly raised surface (inputs)     */
     --dc-input: #1e1f22;       /* text inputs / code blocks            */
     --dc-divider: rgba(255,255,255,0.06);
     --dc-text: #f2f3f5;        /* header-primary                       */
@@ -108,16 +20,54 @@
     --dc-brand: #5865f2;       /* blurple                              */
     --dc-brand-hover: #4752c4;
     --dc-green: #23a55a;       /* toggle on                            */
-    --dc-green-hover: #1a6334;
     --dc-off: #80848e;         /* toggle off                           */
-    --dc-hover: rgba(255,255,255,0.025);
     --dc-scroll: #66676f;       /* settings scrollbar thumb (measured from Discord Phoenix)       */
     --dc-scroll-hover: #80828b;
     /* Header/content divider: measured on Discord as a ~2% white lift over the content bg
        (#161a25 -> #1b1f2a) — far subtler than the row dividers. */
     --dc-header-divider: rgba(255,255,255,0.022);
+    --ember: #ff6b4a;          /* "PAUSED (circuit breaker)" plugin badge */
   }
+  * { box-sizing: border-box; }
+  .plugin-list, .theme-list { display: grid; gap: 10px; }
+  .plugin, .theme-card {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  .plugin-info h3, .theme-info h3 { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .swatches { display: flex; gap: 6px; margin-top: 6px; }
+  .swatch {
+    width: 18px; height: 18px; border-radius: 50%;
+    border: 1px solid rgba(255,255,255,0.22);
+    box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+  }
+  .caps { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cap { padding: 2px 8px; border-radius: 6px; }
+  button.toggle {
+    cursor: pointer; border: none; border-radius: 999px;
+    position: relative; transition: background 0.2s; flex-shrink: 0;
+  }
+  button.toggle::after {
+    content: ""; position: absolute; top: 3px; left: 3px;
+    border-radius: 50%; background: #fff; transition: transform 0.2s;
+  }
+  textarea {
+    width: 100%; min-height: 120px; padding: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+  }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  .btn { cursor: pointer; border: none; color: #fff; white-space: nowrap; }
+  .btn:disabled { opacity: 0.5; cursor: wait; }
+  .banner {
+    display: none; padding: 10px 14px; margin-bottom: 12px;
+    font-size: 13px; background: rgba(16,185,129,0.14); color: #6ee7b7;
+    border: 1px solid rgba(16,185,129,0.35);
+  }
+  .banner.err { background: rgba(255,107,74,0.16); color: #fca5a5; border-color: rgba(255,107,74,0.4); }
+  pre { padding: 12px; overflow: auto; font-size: 12px; max-height: 260px; }
+  .muted { font-size: 12px; }
+
   body.embedded {
+    margin: 0;
     color-scheme: dark;
     background: var(--dc-bg);
     color: var(--dc-text-2);
@@ -125,40 +75,39 @@
                  BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, sans-serif;
     /* Fixed-height flex column: header bar on top, the scrolling content below it — so the
        scrollbar lives in the content area and starts BELOW the header divider (like Discord). */
-    height: 100vh; box-sizing: border-box;
+    height: 100vh;
     display: flex; flex-direction: column; overflow: hidden;
     /* Native app feel: no webpage text-selection or caret on labels/controls */
     -webkit-user-select: none; user-select: none; cursor: default;
   }
-  body.embedded input, body.embedded textarea {
+  body.embedded textarea {
     -webkit-user-select: text; user-select: text; cursor: text;
   }
   /* main is the scroll area (full width so the scrollbar sits at the panel's right edge); the
      inner .embed-content caps the text width and holds the padding. */
   body.embedded main {
     flex: 1 1 auto; min-height: 0; overflow-y: scroll; overflow-x: hidden;
-    margin: 0; padding: 0; max-width: none; display: block;
   }
   /* Page content: a 696px column centred in the content pane, like Discord's settings pages.
      main reserves a 14px scrollbar gutter on the right, so shift by half of it to centre on the
      full pane (Discord centres on the full pane width). */
   body.embedded .embed-content {
     width: min(696px, calc(100% - 80px)); margin: 0 auto; position: relative; left: 7px;
-    padding: 24px 0 80px; box-sizing: border-box;
+    padding: 24px 0 80px;
   }
   body.embedded .embed-hidden { display: none !important; }
 
   /* Discord-style settings header bar: page title (left) + close "X" (right), pinned to the top of
      the panel while content scrolls under it. Mirrors the native settings header. */
-  .embed-topbar { display: none; }
   body.embedded .embed-topbar {
     display: flex; align-items: center; justify-content: space-between;
     flex-shrink: 0; z-index: 30;
     /* Discord: 48px bar + 1px divider; title 16px from the pane edge; X centred 24.5px from it. */
-    height: 49px; padding: 0 6px 0 16px; box-sizing: border-box;
+    height: 49px; padding: 0 6px 0 16px;
     background: var(--dc-bg);
     border-bottom: 1px solid var(--dc-header-divider);   /* the header/content divider line */
   }
+
   .embed-topbar-title {
     font-size: 15px; font-weight: 500; color: var(--dc-text); letter-spacing: 0;
   }
@@ -172,11 +121,8 @@
   .embed-topbar-x:hover { color: var(--dc-text); }
   .embed-topbar-x svg { width: 22px; height: 22px; display: block; }
 
-  /* Sections become flat; no cards, no borders */
-  body.embedded section {
-    background: transparent; border: none; border-radius: 0;
-    padding: 0; margin: 0 0 30px;
-  }
+  /* Sections are flat: no cards, no borders */
+  body.embedded section { margin: 0 0 30px; }
   body.embedded section h2 {
     margin: 0 0 12px; padding-bottom: 8px;
     font-size: 12px; font-weight: 700; text-transform: uppercase;
@@ -235,13 +181,10 @@
 
   /* Plugin & theme rows → flat list with dividers */
   body.embedded .plugin, body.embedded .theme-card {
-    background: transparent; border: none; border-radius: 0;
     border-bottom: 1px solid var(--dc-divider);
-    padding: 16px 0; transition: none;
+    padding: 16px 0;
   }
-  body.embedded .theme-card.active {
-    border-color: transparent; box-shadow: none;
-  }
+  body.embedded .theme-card.active { border-color: transparent; }
   body.embedded .plugin-info h3, body.embedded .theme-info h3 {
     font-size: 16px; font-weight: 500; color: var(--dc-text);
   }
@@ -255,14 +198,14 @@
   }
   body.embedded .cap {
     background: var(--dc-input); color: var(--dc-muted);
-    border: none; font-size: 10px; font-weight: 600;
+    font-size: 10px; font-weight: 600;
     text-transform: uppercase; letter-spacing: 0.02em;
   }
 
   /* Discord toggle switch */
   body.embedded button.toggle { background: var(--dc-off); width: 40px; height: 24px; }
   body.embedded button.toggle.on { background: var(--dc-green); }
-  body.embedded button.toggle::after { width: 18px; height: 18px; top: 3px; left: 3px; }
+  body.embedded button.toggle::after { width: 18px; height: 18px; }
   body.embedded button.toggle.on::after { transform: translateX(16px); }
 
   /* Discord buttons */
@@ -271,10 +214,7 @@
     padding: 9px 16px; font-size: 14px; transition: background 0.15s;
   }
   body.embedded .btn:hover { background: var(--dc-brand-hover); }
-  body.embedded .btn.secondary {
-    background: transparent; border: none; color: var(--dc-text-2);
-    text-decoration: none;
-  }
+  body.embedded .btn.secondary { background: transparent; color: var(--dc-text-2); }
   body.embedded .btn.secondary:hover { text-decoration: underline; background: transparent; }
 
   /* Inputs & code */
@@ -363,7 +303,7 @@
   <section id="sec-themes">
     <h2>
       <span>Mana Themes <span class="muted" id="theme-count"></span></span>
-      <button class="btn secondary sm" id="reset-theme-btn">Reset to Default Discord</button>
+      <button class="btn secondary" id="reset-theme-btn">Reset to Default Discord</button>
     </h2>
     <div id="theme-banner" class="banner"></div>
     <div id="themes" class="theme-list"><div class="muted">Loading themes…</div></div>

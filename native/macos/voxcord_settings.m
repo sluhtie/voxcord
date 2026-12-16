@@ -1,9 +1,19 @@
-// Voxcord Native macOS Settings Integration (loaded ONLY into isolated APFS clones).
+// Voxcord Native macOS Settings Integration (loaded ONLY into Voxcord's isolated APFS copy of
+// Discord.app, via an LC_LOAD_DYLIB command added by the launcher).
 //
 // Hooks Discord Phoenix's live User Settings sidebar entry push (`Vec<SidebarListEntry>::push`)
-// to inject a native GPUI "VOXCORD" category ("Voxcord", "Plugins", "Themes") right above
+// to inject a native GPUI "Voxcord" category ("Voxcord", "Plugins", "Themes") right above
 // "Log Out" in Discord's own Settings sidebar, with a native click callback that mounts
-// an embedded WKWebView over the Settings content area inside Discord's NSWindow.
+// an embedded WKWebView over the Settings content area inside Discord's NSWindow. The panel
+// finds the settings card by capturing its own window (CGWindowListCreateImage) and loads its
+// pages from the local voxcord-ui server (VOXCORD_UI_URL).
+//
+// Build & addresses:
+// - Compiled by crates/voxcord-launcher/build.rs and embedded in the `voxcord` binary, which
+//   writes it into the clone as Contents/MacOS/libvoxcord_settings.dylib.
+// - The push hook address comes from the launcher's Mach-O scan (VOXCORD_SETTINGS_RVA), with the
+//   2.0.101321 address as fallback; drop_in_place::<SidebarListEntry> is a build-specific address
+//   that is only used when its prologue matches.
 //
 // Safety invariants:
 // - Never runs in helper/crash-handler subprocesses or pre-malloc-reexec boot pass.
@@ -205,7 +215,6 @@ static void voxcord_nudge_sidebar_render(void);
 @property (nonatomic, strong) NSTimer *resizeTimer;
 @property (nonatomic, strong) id keyMonitor;
 @property (nonatomic, strong) id clickMonitor;
-@property (nonatomic, assign) CGFloat sidebarRightEdge;
 @property (nonatomic, assign) BOOL shouldBeVisible;
 @property (nonatomic, assign) NSRect lastPanelFrame; // content-view coords (= container frame)
 @property (nonatomic, assign) NSRect lastModalFrame; // content-view coords (whole settings card)
@@ -266,7 +275,6 @@ static void voxcord_nudge_sidebar_render(void);
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _sidebarRightEdge = 0;
         _currentTab = 0;
 
         __weak typeof(self) weakSelf = self;
@@ -499,17 +507,6 @@ static void voxcord_nudge_sidebar_render(void);
     BOOL widthOK = runW > (dw * 25 / 100) && runW < (dw * 99 / 100);
     BOOL isModal = leftDim && rightDim && widthOK;
 
-    static int64_t s_lastLogMs = 0;
-    int64_t tnow = now_ms();
-    if (isModal != self.detectedModalValid || tnow - s_lastLogMs > 1500) {
-        s_lastLogMs = tnow;
-        char logbuf[240];
-        snprintf(logbuf, sizeof(logbuf),
-                 "modal-detect: iw=%zu ih=%zu rmin=%d rmax=%d thr=%d run=[%d,%d] w=%d lM=%d rM=%d -> modal=%d",
-                 iw, ih, rowMin, rowMax, dimThr, bestL, bestR, runW, leftMarginBr, rightMarginBr, (int)isModal);
-        voxcord_log(logbuf);
-    }
-
     if (!isModal) { free(buf); CGImageRelease(img); self.detectedModalValid = NO; return 0; }
 
     // Vertical span: the card is a RECTANGLE, so every card row's widest bright run has the SAME
@@ -542,10 +539,12 @@ static void voxcord_nudge_sidebar_render(void);
                       (r > bestR ? r - bestR : bestR - r) <= tol) { cb = y; break; }
     }
 
-    // Detect the exact sidebar->content boundary (darker sidebar bg vs brighter content bg) within a
-    // tight clamp around the ~256pt estimate, via column-averaged brightness over the card's middle
-    // height. This lands the panel's LEFT edge on Discord's real divider at any window size; the
-    // clamp keeps our own (content-colored) panel from dragging the boundary away.
+    // Coarse sidebar->content boundary (darker sidebar bg vs brighter content bg) within a tight
+    // clamp around the ~256pt estimate, via per-column MEDIAN brightness over the card's middle
+    // height (robust to text/icons crossing a column). The clamp keeps our own (content-colored)
+    // panel from dragging the boundary away. This is only the fallback divider: the full-resolution
+    // rim refinement below replaces it with the pixel-exact one whenever it succeeds, and without
+    // enough sidebar/content contrast the fixed ~256pt estimate is used.
     int contentLeftDs = -1;
     if (ct >= 0 && cb > ct) {
         int estDs = bestL + (int)((VOX_CARD_SIDEBAR_W * (double)dw / winW) + 0.5);
@@ -600,9 +599,6 @@ static void voxcord_nudge_sidebar_render(void);
     {
         const double fx = (double)iw / winW, fy = (double)ih / winH; // window points -> image px
         const int estL = (int)lround(cardLeftP * fx);
-        const int estTop = (int)lround(cardTopFromTop * fy);
-        const int estBot = (int)lround(cardBotFromTop * fy) - 1;
-        const int estCL = (int)lround(self.detectedContentLeft * fx);
         int strip[64];
         int cand[5];
 
@@ -664,14 +660,6 @@ static void voxcord_nudge_sidebar_render(void);
         } else {
             self.detectedPanelExact = NO;
         }
-        static int64_t s_lastRimLogMs = 0;
-        if (tnow - s_lastRimLogMs > 1500) {
-            s_lastRimLogMs = tnow;
-            char rb[200];
-            snprintf(rb, sizeof(rb), "modal-rim: left=%d top=%d bottom=%d contentL=%d exact=%d (est L=%d T=%d B=%d CL=%d)",
-                     leftRim, topRim, botRim, contentL, (int)self.detectedPanelExact, estL, estTop, estBot, estCL);
-            voxcord_log(rb);
-        }
     }
 
     CGImageRelease(img);
@@ -692,9 +680,9 @@ static void voxcord_nudge_sidebar_render(void);
     if (!self.containerView) {
         self.containerView = [[NSView alloc] initWithFrame:NSZeroRect];
         self.containerView.wantsLayer = YES;
-        // Match Discord Phoenix Mana "darker" settings content background exactly
-        // (same #1a1b1e the embedded page paints) and sit flush — no rounded card,
-        // so it reads as Discord's own settings pane, not a floating overlay.
+        // Backing colour = stock Mana "darker" settings content background (#1a1b1e, the page's
+        // default --dc-bg). The web view is transparent, so this only shows before the page has
+        // painted (the page itself switches to the active theme's background).
         self.containerView.layer.backgroundColor = [[NSColor colorWithSRGBRed:0.102 green:0.106 blue:0.118 alpha:1.0] CGColor];
         // Round the RIGHT corners (top-right + bottom-right) to match the modal card's rounded
         // corners there; the left edge is flush against the sidebar so those corners stay square.

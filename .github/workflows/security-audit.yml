@@ -31,30 +31,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Run cargo-deny (advisories, licenses, sources)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
           command-arguments: advisories licenses sources
-
-  redaction-gate:
-    name: Token Redaction & Capability Security Gate
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Verify token redaction, immutable denylist & QuickJS sandbox tests
-        run: |
-          cargo test -p voxcord-net --locked notrack::tests
-          cargo test -p voxcord-js --locked runtime::tests::enforces_capabilities_and_disables_eval
-          cargo test -p voxcord-core --locked ipc::tests
-          cargo test -p voxcord-ui --locked

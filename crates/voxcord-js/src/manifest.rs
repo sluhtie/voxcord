@@ -72,7 +72,6 @@ fn default_entry() -> String {
 pub struct PluginPackage {
     pub manifest: PluginManifest,
     pub source: String,
-    pub root_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Error)]
@@ -101,11 +100,7 @@ impl PluginPackage {
             return Err(ManifestError::InvalidEntry(manifest.entry));
         }
         let source = fs::read_to_string(dir.join(&manifest.entry))?;
-        Ok(Self {
-            manifest,
-            source,
-            root_dir: Some(dir.to_path_buf()),
-        })
+        Ok(Self { manifest, source })
     }
 
     /// Creates an in-memory plugin package (useful for unit and integration tests).
@@ -117,7 +112,6 @@ impl PluginPackage {
         Ok(Self {
             manifest,
             source: source.into(),
-            root_dir: None,
         })
     }
 }

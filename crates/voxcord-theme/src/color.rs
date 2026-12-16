@@ -1,6 +1,5 @@
 //! Color parsing (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `rgb()`, `rgba()`, `hsl()`, `hsla()`)
-//! into packed `0xRRGGBBAA` `u32` (matching Discord Phoenix's `mana-gpui-tokens` table verified in Exp 0.4)
-//! and GPUI `Hsla` (`f32` × 4).
+//! into packed `0xRRGGBBAA` `u32` (matching Discord Phoenix's `mana-gpui-tokens` table verified in Exp 0.4).
 
 use thiserror::Error;
 
@@ -17,15 +16,6 @@ pub struct RgbaColor {
     pub g: u8,
     pub b: u8,
     pub a: u8,
-}
-
-/// GPUI-compatible normalized HSLA color (`h, s, l, a` in `0.0..=1.0`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HslaColor {
-    pub h: f32,
-    pub s: f32,
-    pub l: f32,
-    pub a: f32,
 }
 
 impl RgbaColor {
@@ -45,45 +35,6 @@ impl RgbaColor {
         } else {
             format!("#{:02x}{:02x}{:02x}{:02x}", self.r, self.g, self.b, self.a)
         }
-    }
-
-    /// Converts sRGB RGBA into normalized HSLA (`0.0..=1.0`).
-    pub fn to_hsla(self) -> HslaColor {
-        let r = self.r as f32 / 255.0;
-        let g = self.g as f32 / 255.0;
-        let b = self.b as f32 / 255.0;
-        let a = self.a as f32 / 255.0;
-
-        let max = r.max(g).max(b);
-        let min = r.min(g).min(b);
-        let l = (max + min) * 0.5;
-        let d = max - min;
-
-        if d == 0.0 {
-            return HslaColor {
-                h: 0.0,
-                s: 0.0,
-                l,
-                a,
-            };
-        }
-
-        let s = if l > 0.5 {
-            d / (2.0 - max - min)
-        } else {
-            d / (max + min)
-        };
-
-        let mut h = if (max - r).abs() < f32::EPSILON {
-            (g - b) / d + if g < b { 6.0 } else { 0.0 }
-        } else if (max - g).abs() < f32::EPSILON {
-            (b - r) / d + 2.0
-        } else {
-            (r - g) / d + 4.0
-        };
-        h /= 6.0;
-
-        HslaColor { h, s, l, a }
     }
 
     /// Parses `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `rgb()`, `rgba()`, `hsl()`, `hsla()`.
