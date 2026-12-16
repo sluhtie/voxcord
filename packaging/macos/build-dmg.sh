@@ -45,14 +45,33 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>Voxcord contributors · GPL-3.0-or-later</string>
+  <!-- Voxcord starts Discord, so macOS asks for Discord's permissions in Voxcord's name and needs
+       these texts (without them, Discord's microphone/camera requests are refused). -->
+  <key>NSMicrophoneUsageDescription</key><string>Discord (started by Voxcord) needs your microphone so you can talk in voice channels and calls.</string>
+  <key>NSCameraUsageDescription</key><string>Discord (started by Voxcord) needs your camera so you can turn on video in calls.</string>
+  <key>NSScreenCaptureUsageDescription</key><string>Discord (started by Voxcord) needs to record your screen to share it with Go Live.</string>
 </dict>
 </plist>
 PLIST
 
+# Hardened runtime: allow microphone and camera for the Discord that Voxcord starts.
+ENTITLEMENTS="$DIST/voxcord.entitlements"
+cat > "$ENTITLEMENTS" <<ENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.device.audio-input</key><true/>
+  <key>com.apple.security.device.camera</key><true/>
+</dict>
+</plist>
+ENT
+
 # Sign the inner executables first, then the bundle.
 codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$APP/Contents/MacOS/voxcord"
-codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$APP/Contents/MacOS/voxcord-app"
-codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$APP"
+codesign --force --options runtime --timestamp=none --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP/Contents/MacOS/voxcord-app"
+codesign --force --options runtime --timestamp=none --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP"
+rm -f "$ENTITLEMENTS"
 codesign --verify --deep --strict "$APP"
 
 mkdir -p "$DIST/dmg-staging"

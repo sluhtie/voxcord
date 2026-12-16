@@ -71,7 +71,7 @@ Voxcord keeps itself up to date. Its background service checks GitHub Releases e
 
 - Patching installs a small, invisible Voxcord background service that starts when you log in (macOS: a LaunchAgent `dev.voxcord.agent`; Windows: a "Voxcord" entry in your user's startup programs). When you start Discord normally, the service notices it and restarts Discord once through Voxcord. That's why Discord may briefly close and reopen right after you start it.
 - Your Discord installation is never modified:
-  - **macOS:** Voxcord runs Discord from its own copy of the app. The first time, macOS may ask for your login password so this copy can use your saved Discord sign-in (choose **Always Allow**). Krisp noise suppression falls back to Discord's standard noise suppression in this copy.
+  - **macOS:** Voxcord runs Discord from its own copy of the app. The first time, macOS may ask for your login password so this copy can use your saved Discord sign-in (choose **Always Allow**). Krisp noise suppression falls back to Discord's standard noise suppression in this copy. Because Voxcord starts this copy, macOS asks for Discord's permissions in **Voxcord's** name: microphone, camera, screen recording for Go Live, and keyboard input monitoring for push-to-talk and global keybinds. Allow what you'd allow Discord.
   - **Windows:** the in-Discord integration uses `voxcord_win_native.dll`, which ships with Voxcord. Discord's own files stay untouched.
 
 **Repair & Remove**
