@@ -165,6 +165,9 @@ pub fn install() -> Result<(), String> {
         if !status.success() {
             return Err(format!("could not register the Voxcord service ({status})"));
         }
+        if let Err(err) = crate::win_integration::apply_launch_hooks(&exe) {
+            crate::engine::log_line("agent.log", &format!("launch hooks failed: {err}"));
+        }
         spawn_agent(&exe)?;
     }
 
@@ -198,6 +201,9 @@ pub fn remove() -> Result<(), String> {
     }
     #[cfg(windows)]
     {
+        if let Err(err) = crate::win_integration::restore_launch_hooks() {
+            crate::engine::log_line("agent.log", &format!("restore launch hooks failed: {err}"));
+        }
         let mut cmd = Command::new("reg");
         let _ = hidden(&mut cmd)
             .args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])

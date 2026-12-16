@@ -24,9 +24,9 @@ You also need the **Discord desktop app** (the new client), installed and signed
 1. Run `Voxcord-Setup-….exe`. If Windows SmartScreen shows "Windows protected your PC", click **More info → Run anyway**, because this beta is not code-signed. No admin rights are needed.
 2. Open **Voxcord** from the Start menu.
 3. Click **Patch Discord** and confirm the certificate prompt with **Yes**. You only do this once.
-4. Open Discord with the **Voxcord** icon from the Start menu (pin it to Start or the taskbar).
+4. Start Discord as usual — from the Start menu, desktop, Windows startup, or the **Voxcord** icon. Voxcord connects your Discord shortcuts and startup entry (keeping Discord's own icon) so Discord always opens directly with Voxcord, and restores them automatically if you click **Remove** or uninstall.
 
-That's it: from now on open Discord with the Voxcord icon and Voxcord is included. Discord opened from its own icon runs without Voxcord; the Voxcord app then offers **Restart with Voxcord**. To start Discord with Voxcord at login, turn on **Settings → Open Discord when I log in** in the app. Plugins and themes are in Discord under **Settings → Voxcord**, and also in the Voxcord app. All plugins are off until you turn them on. Voxcord updates itself automatically; you can turn that off in the app.
+On **macOS**, open Discord with the **Voxcord** icon so Voxcord is included (Discord opened from its own icon runs without Voxcord, and the Voxcord app offers **Restart with Voxcord**; turn on **Settings → Open Discord when I log in** for autostart). Plugins and themes are in Discord under **Settings → Voxcord**, and also in the Voxcord app. All plugins are off until you turn them on. Voxcord updates itself automatically; you can turn that off in the app.
 
 ## What's inside
 - **Voxcord section in Discord's settings** with an overview, plugins and themes.
@@ -38,7 +38,7 @@ That's it: from now on open Discord with the Voxcord icon and Voxcord is include
 Voxcord runs a small helper on your computer. Discord's traffic passes through it so plugins and NoTrack can work, and that is why your system has to trust Voxcord's certificate once. The certificate is created on your computer and never leaves it. Your normal Discord installation is never modified.
 
 ## Remove
-Open Voxcord and click **Settings → Remove**. This stops Voxcord and removes its background service, the certificate trust and Voxcord's copy of Discord, so Discord is back to normal. Then delete the app: on a Mac, move it to the Bin; on Windows, use **Settings → Apps → Voxcord**. Something not working? Click **Settings → Repair** first.
+Open Voxcord and click **Settings → Remove**. This stops Voxcord and removes its background service, restores all original Discord shortcuts and startup entries (Windows), removes the certificate trust, and deletes Voxcord's copy of Discord (macOS), so Discord is back to normal. Then delete the app: on a Mac, move it to the Bin; on Windows, use **Settings → Apps → Voxcord**. Something not working? Click **Settings → Repair** first.
 
 ## Known limitations
 - Tested with Discord **2.0.101321** (macOS) and **2.0.101652** (Windows). If a future Discord update isn't supported yet, Discord still starts with Voxcord's privacy features and plugins, and the in-Discord settings return with the next Voxcord update (installed automatically).

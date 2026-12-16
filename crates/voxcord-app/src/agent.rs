@@ -53,6 +53,8 @@ pub fn run() {
 fn supervise(requests: Receiver<Request>) {
     let mut engine: Option<(Child, Instant)> = None;
     let mut next_update_check = Instant::now() + Duration::from_secs(120);
+    #[cfg(windows)]
+    let mut next_hook_check = Instant::now() + Duration::from_secs(30);
 
     loop {
         if let Some((child, started)) = engine.as_mut() {
@@ -98,6 +100,12 @@ fn supervise(requests: Receiver<Request>) {
                     report(Some(&err));
                 }
             }
+        }
+
+        #[cfg(windows)]
+        if Instant::now() >= next_hook_check {
+            next_hook_check = Instant::now() + Duration::from_secs(60);
+            crate::win_integration::maintain_launch_hooks();
         }
 
         if engine.is_none() && Instant::now() >= next_update_check {

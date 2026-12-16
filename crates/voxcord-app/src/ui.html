@@ -391,7 +391,9 @@ function render() {
     primary = { label: "Check again", run: refresh };
   } else if (!s.patched) {
     badge = "patch"; title = "Patch Discord";
-    desc = "Sets up Voxcord once. Afterwards you open Discord with the Voxcord icon and it starts with Voxcord. Discord's own files are not changed.";
+    desc = mac
+      ? "Sets up Voxcord once. Afterwards you open Discord with the Voxcord icon and it starts with Voxcord. Discord's own files are not changed."
+      : "Sets up Voxcord once. Afterwards Discord's Start menu, desktop, and startup entries launch directly with Voxcord. Discord's own files are not changed.";
     primary = { label: "Patch Discord", busy: action === "patch", run: doPatch };
     hint = "Your system asks you to confirm Voxcord's certificate once (" + (mac ? "password or Touch ID" : "click Yes") + ").";
   } else if (!patched || !service) {
@@ -411,10 +413,12 @@ function render() {
     primary = { label: action === "open" ? "Restarting Discord…" : "Restart with Voxcord", busy: action === "open", run: doRestart };
   } else {
     badge = "ok"; title = "Ready";
-    desc = "Open Discord with the Voxcord icon and it starts with Voxcord. Discord opened from its own icon runs without Voxcord.";
+    desc = mac
+      ? "Open Discord with the Voxcord icon and it starts with Voxcord. Discord opened from its own icon runs without Voxcord."
+      : "Open Discord as usual from Start, your desktop, or startup — it launches directly with Voxcord.";
     hint = mac
       ? "Tip: keep Voxcord in your Dock. Right-click its icon, then <b>Options → Keep in Dock</b>."
-      : "Tip: pin Voxcord to <b>Start</b> or the <b>taskbar</b>.";
+      : "Tip: you can also open Discord from the <b>Voxcord</b> shortcut, or open Voxcord while Discord is running to check status.";
     primary = { label: action === "open" ? "Starting Discord…" : "Open Discord", busy: action === "open", run: doOpen };
   }
   if (!lastError && s.agentError && s.patched && !running && !blocked) lastError = friendly(s.agentError);

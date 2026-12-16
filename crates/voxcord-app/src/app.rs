@@ -377,6 +377,40 @@ pub fn start_discord_at_login() {
     let _ = engine::start_engine(false);
 }
 
+/// `voxcord-app --launch-discord` (Windows Discord shortcut entry): starts Discord with Voxcord
+/// without opening the Voxcord window, or focuses an already running Discord window (never kills).
+pub fn launch_from_discord_shortcut() {
+    #[cfg(windows)]
+    {
+        if engine::session_running() {
+            crate::win_integration::focus_discord_window();
+            return;
+        }
+        let Some(doctor) = cli_json(&["doctor", "--json"]) else {
+            run(true);
+            return;
+        };
+        if doctor.get("discord_running").and_then(Value::as_bool) == Some(true) {
+            crate::win_integration::focus_discord_window();
+            return;
+        }
+        let has_discord = doctor.get("discord").is_some_and(|d| !d.is_null());
+        let trusted = doctor.pointer("/ca/trusted").and_then(Value::as_bool) == Some(true);
+        if !has_discord || !trusted {
+            run(true);
+            return;
+        }
+        patch::ensure_agent();
+        if open_discord().is_err() {
+            run(true);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        run(false);
+    }
+}
+
 fn cli_json(args: &[&str]) -> Option<Value> {
     let out = engine::cli().args(args).output().ok()?;
     if !out.status.success() {

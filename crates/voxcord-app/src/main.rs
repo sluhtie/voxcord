@@ -28,12 +28,15 @@ mod patch;
 mod settings;
 #[cfg(any(target_os = "macos", windows))]
 mod update;
+#[cfg(any(windows, test))]
+mod win_integration;
 
 #[cfg(any(target_os = "macos", windows))]
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--background") => agent::run(),
         Some("--start-discord") => app::start_discord_at_login(),
+        Some("--launch-discord") => app::launch_from_discord_shortcut(),
         Some("--remove") => {
             if let Err(err) = patch::remove() {
                 eprintln!("{err}");

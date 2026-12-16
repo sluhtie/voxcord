@@ -45,12 +45,13 @@ On macOS, the signed `Discord.app` uses **Hardened Runtime** (Team `53Q6R32WPB`)
 
 **Discord's protected data folder (macOS 27):** Discord protects `~/Library/Application Support/discord` as app data. Only Discord itself (its Developer ID) and apps with **Full Disk Access** may list or read it, and processes inherit that from their *responsible* app. A re-signed clone with the same bundle ID is denied (tested from a launchd job, with and without responsibility disclaimed), and macOS shows no prompt for it. So Voxcord.app needs Full Disk Access; the clone it starts inherits it. Without it, discovery fails with `EPERM` (`discord_data_blocked` in `doctor --json`), `voxcord run` stops before touching a running Discord, the background service leaves Discord alone, and the app shows an **Allow access to Discord** screen that links to the Full Disk Access settings. A side effect of the inherited responsibility: macOS attributes all of Discord's privacy requests (microphone, camera, screen recording, input monitoring) to Voxcord, so `Voxcord.app` carries Discord's usage descriptions and the `audio-input`/`camera` entitlements (see `packaging/macos/build-dmg.sh`). Releases are signed with Voxcord's own self-signed certificate (repository secrets `MACOS_SIGN_P12_BASE64` / `MACOS_SIGN_P12_PASSWORD`). Its designated requirement (`identifier "dev.voxcord.app" and certificate root = …`) stays the same for every build, so macOS keeps Full Disk Access and the other permissions across updates; with ad-hoc signing every build would count as a new app.
 
-### 2.4 Starting Discord — the Voxcord Icon & Background Service
-- **Patch Discord** in the desktop app registers `voxcord-app --background` to start at login (macOS LaunchAgent `dev.voxcord.agent`; Windows `HKCU` Run entry "Voxcord"). The service starts `voxcord run --themed` on request (control port `start` / `restart`), keeps it running independently of the app window and installs Voxcord updates.
-- Once patched, the Voxcord icon is Discord's launcher: `voxcord-app` without arguments starts Discord with Voxcord and shows no window when everything is ready; otherwise (setup needed, Discord already running) it opens the window. `--window` forces the window (after installs/updates). The optional login entry (`dev.voxcord.start-discord` / Run value `VoxcordStartDiscord`) runs `voxcord-app --start-discord` once per login.
+### 2.4 Starting Discord — Seamless Windows Shortcuts, Voxcord Icon & Background Service
+- **Patch Discord** in the desktop app registers `voxcord-app --background` to start at login (macOS LaunchAgent `dev.voxcord.agent`; Windows `HKCU` Run entry "Voxcord"). The service starts `voxcord run --themed` on request (control port `start` / `restart`), keeps it running independently of the app window, and installs Voxcord updates.
+- **Windows seamless normal starts (`win_integration.rs`):** **Patch Discord** also backs up (`<data_dir>/win_launch_backup.json`) and redirects per-user Discord `.lnk` shortcuts (Start menu, desktop, taskbar → `voxcord-app.exe --launch-discord`, preserving Discord's icon) and Discord's per-user startup entry (`HKCU\...\Run\Discord` → `voxcord-app.exe --start-discord`). Clicking Discord's own icon or booting Windows starts Discord directly through Voxcord (proxy + DLL + themes) from millisecond zero — never killing a running Discord or triggering `boot_fallback`. Clicking a redirected shortcut while Discord is already running focuses the existing Discord window. The background service periodically heals shortcuts and `Run\Discord` if a Discord update resets them, without ever restarting Discord.
+- **Voxcord icon launcher (macOS & Windows):** `voxcord-app` without arguments starts Discord with Voxcord and shows no window when everything is ready; otherwise (setup needed, Discord already running) it opens the window. `--window` forces the window (after installs/updates). The optional login entry (`dev.voxcord.start-discord` / Run value `VoxcordStartDiscord`) runs `voxcord-app --start-discord` once per login.
 - Voxcord never quits a Discord on its own. An earlier design restarted every normally started Discord through Voxcord; quitting Discord while it starts counts as a failed start in Discord's `phoenix/boot-state`, and after three Discord switches itself back to its previous desktop client (`launcher_settings.toml` `distribution = "app"`, `install-state/handoff.toml` `trigger = "boot_fallback"`), which then also takes over Voxcord's copy. `voxcord run` refuses to start a second Discord next to a running one (unless `--quit-running-discord`, which quits it cleanly) and undoes only that automatic fallback before it starts Discord (`restore_phoenix_after_fallback`).
 - On macOS the app must live in its final location (e.g. `/Applications`) before patching, because the LaunchAgent points to it.
-- **Repair** re-applies trust, the background service and (macOS) the clone; **Remove** undoes everything (§5).
+- **Repair** re-applies trust, the background service, Windows Discord shortcuts/startup, and (macOS) the clone; **Remove** undoes everything (§5).
 
 ### 2.5 Linux (x64 / ARM64) — Outlook
 - `voxcord run` (proxy mode) works once a Linux Phoenix build ships; the settings integration and themes are not available on Linux (`--themed` is rejected).
@@ -88,13 +89,14 @@ On macOS, the signed `Discord.app` uses **Hardened Runtime** (Team `53Q6R32WPB`)
 
 **Remove** in the desktop app (the Windows uninstaller runs the same removal):
 - stops a running session and unregisters the background service registered by **Patch Discord**,
+- restores all original Windows Discord shortcuts and `HKCU\...\Run\Discord` from `<data_dir>/win_launch_backup.json` (Windows),
 - removes the OS trust for the local CA,
 - removes Voxcord's copy of Discord (`<data_dir>/themed-phoenix/`, macOS),
 - optionally also deletes all Voxcord config and data.
 
 From the command line, `voxcord uninstall [--purge]` performs the stop, trust, clone, and (with `--purge`) data steps.
 
-The original Discord installation was never modified, so there is nothing to restore.
+Discord's program binaries were never modified on disk, and all Windows shortcut/startup redirects are restored 1:1 on Remove or Uninstall.
 
 ---
 
