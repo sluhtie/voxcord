@@ -16,7 +16,7 @@ You also need the **Discord desktop app** (the new client), installed and signed
 ### Mac
 1. Open the `.dmg` and drag **Voxcord** into **Applications**.
 2. Open Voxcord. The first time, macOS says it can't verify the developer, because this beta is not notarized by Apple. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
-3. If Voxcord shows **Allow access to Discord**: click **Open Settings** and turn on **Voxcord** under **Full Disk Access** (or click **+** and choose it in Applications), then choose **Quit & Reopen**. Newer macOS versions protect Discord's data, and Voxcord needs this to start Discord with your account. After a Voxcord update macOS may ask again.
+3. If Voxcord shows **Allow access to Discord**: click **Open Settings** and turn on **Voxcord** under **Full Disk Access** (or click **+** and choose it in Applications), then choose **Quit & Reopen**. Newer macOS versions protect Discord's data, and Voxcord needs this to start Discord with your account. macOS keeps this permission across Voxcord updates.
 4. Click **Patch Discord** and confirm with your password or Touch ID. You only do this once.
 5. Start Discord as usual. macOS now asks for Discord's permissions in Voxcord's name, for example *“Voxcord” would like to receive keystrokes* (push-to-talk) or microphone access. Allow what you'd allow Discord. If macOS asks whether Discord may use its keychain item, click **Always Allow**.
 
@@ -38,7 +38,7 @@ That's it: from now on just start Discord as usual and Voxcord is included autom
 Voxcord runs a small helper on your computer. Discord's traffic passes through it so plugins and NoTrack can work, and that is why your system has to trust Voxcord's certificate once. The certificate is created on your computer and never leaves it. Your normal Discord installation is never modified.
 
 ## Remove
-Open Voxcord and click **Remove**. This stops Voxcord and removes its background service, the certificate trust and Voxcord's copy of Discord, so Discord is back to normal. Then delete the app: on a Mac, move it to the Bin; on Windows, use **Settings → Apps → Voxcord**. Something not working? Click **Repair** first.
+Open Voxcord and click **Settings → Remove**. This stops Voxcord and removes its background service, the certificate trust and Voxcord's copy of Discord, so Discord is back to normal. Then delete the app: on a Mac, move it to the Bin; on Windows, use **Settings → Apps → Voxcord**. Something not working? Click **Settings → Repair** first.
 
 ## Known limitations
 - Tested with Discord **2.0.101321** (macOS) and **2.0.101652** (Windows). If a future Discord update isn't supported yet, Discord still starts with Voxcord's privacy features and plugins, and the in-Discord settings return with the next Voxcord update (installed automatically).

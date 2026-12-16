@@ -27,7 +27,17 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build Voxcord.app and DMG
-        run: packaging/macos/build-dmg.sh
+        # Signed with Voxcord's self-signed certificate when the secrets exist (keeps macOS
+        # permissions across updates), ad-hoc otherwise.
+        env:
+          MACOS_SIGN_P12_BASE64: ${{ secrets.MACOS_SIGN_P12_BASE64 }}
+          MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
+        run: |
+          if [ -n "$MACOS_SIGN_P12_BASE64" ]; then
+            export MACOS_SIGN_P12="$RUNNER_TEMP/voxcord-codesign.p12"
+            echo "$MACOS_SIGN_P12_BASE64" | base64 --decode > "$MACOS_SIGN_P12"
+          fi
+          packaging/macos/build-dmg.sh
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

@@ -33,21 +33,42 @@ enum UserEvent {
 }
 
 pub fn run() {
-    thread::spawn(patch::restart_if_outdated);
+    thread::spawn(patch::ensure_agent);
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
     let (rgba, width, height) = decode_icon();
-    let window = WindowBuilder::new()
+    // The page draws its own title bar: macOS keeps only the traffic lights (over the page),
+    // Windows gets a frameless window with the page's minimize/close buttons.
+    let builder = WindowBuilder::new()
         .with_title("Voxcord")
-        .with_inner_size(LogicalSize::new(480.0, 660.0))
-        .with_min_inner_size(LogicalSize::new(420.0, 520.0))
-        .with_window_icon(WindowIcon::from_rgba(rgba, width, height).ok())
+        .with_inner_size(LogicalSize::new(480.0, 700.0))
+        .with_resizable(false)
+        .with_window_icon(WindowIcon::from_rgba(rgba, width, height).ok());
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use tao::dpi::LogicalPosition;
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        builder
+            .with_titlebar_transparent(true)
+            .with_title_hidden(true)
+            .with_fullsize_content_view(true)
+            .with_traffic_light_inset(LogicalPosition::new(18.0, 24.0))
+    };
+    #[cfg(windows)]
+    let builder = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        builder
+            .with_decorations(false)
+            .with_undecorated_shadow(true)
+    };
+    let window = builder
         .build(&event_loop)
         .expect("failed to create the Voxcord window");
 
     let html = UI_HTML
         .replace("{{LOGO}}", LOGO_SVG)
+        .replace("{{PLATFORM}}", std::env::consts::OS)
         .replace("{{VERSION}}", env!("CARGO_PKG_VERSION"));
     let page_proxy = proxy.clone();
     // Keep the web view's own data (WebView2 profile on Windows) in Voxcord's data folder instead
@@ -55,26 +76,47 @@ pub fn run() {
     let mut web_context = WebContext::new(engine::data_dir().map(|d| d.join("webview")));
     let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_html(html)
-        .with_background_color((11, 13, 20, 255))
+        .with_background_color((9, 9, 11, 255))
         .with_ipc_handler(move |req| {
             let _ = page_proxy.send_event(UserEvent::FromPage(req.body().clone()));
         })
         .build(&window)
         .expect("failed to create the Voxcord web view");
+    // macOS: the web view covers the view that positions the traffic lights; setting the title
+    // re-applies their inset so they line up with the page's title bar.
+    window.set_title("Voxcord");
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
+            Event::WindowEvent {
+                event: WindowEvent::Focused(_) | WindowEvent::Resized(_),
+                ..
+            } => window.set_title("Voxcord"),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             }
             | Event::UserEvent(UserEvent::Exit) => *control_flow = ControlFlow::Exit,
             Event::UserEvent(UserEvent::ToPage(msg)) => send_to_page(&webview, &msg),
-            Event::UserEvent(UserEvent::FromPage(body)) => handle_page_message(&proxy, &body),
+            Event::UserEvent(UserEvent::FromPage(body)) => match window_command(&body).as_deref() {
+                // The page's title bar: move / minimize the window (needs the UI thread).
+                Some("drag") => {
+                    let _ = window.drag_window();
+                }
+                Some("minimize") => window.set_minimized(true),
+                _ => handle_page_message(&proxy, &body),
+            },
             _ => {}
         }
     });
+}
+
+/// `cmd` of a page message that controls the window itself.
+fn window_command(body: &str) -> Option<String> {
+    let msg = serde_json::from_str::<Value>(body).ok()?;
+    let cmd = msg.get("cmd")?.as_str()?;
+    matches!(cmd, "drag" | "minimize").then(|| cmd.to_string())
 }
 
 fn send_to_page(webview: &WebView, msg: &Value) {

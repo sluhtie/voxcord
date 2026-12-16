@@ -64,6 +64,39 @@ pub fn discord_data_blocked() -> bool {
     false
 }
 
+/// Opens the Voxcord app window (from the background service).
+pub fn open_app() {
+    #[cfg(target_os = "macos")]
+    {
+        // <Voxcord.app>/Contents/MacOS/voxcord-app → <Voxcord.app>
+        if let Some(bundle) = exe_dir().ancestors().nth(2) {
+            let _ = Command::new("/usr/bin/open").arg(bundle).spawn();
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = Command::new(exe).spawn();
+        }
+    }
+}
+
+/// Identifies this exact build of the app: the executable's size and modification time. A
+/// reinstall replaces the file even when the version number stays the same.
+pub fn build_id() -> String {
+    std::env::current_exe()
+        .and_then(fs::metadata)
+        .map(|m| {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            format!("{}-{mtime}", m.len())
+        })
+        .unwrap_or_default()
+}
+
 /// Voxcord's data dir: identical to the CLI's `VoxcordPaths` (`ProjectDirs("dev","voxcord","Voxcord")`).
 pub fn data_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("dev", "voxcord", "Voxcord")
@@ -105,6 +138,13 @@ pub fn start_engine(quit_running_discord: bool) -> Result<Child, String> {
     let out = File::create(&log).map_err(|e| format!("cannot write {}: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
     let mut cmd = cli();
+    // Own process group: restarting the background service (Repair, updates) must not take the
+    // running Voxcord session and its Discord down with it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.args(["run", "--themed"]);
     if quit_running_discord {
         cmd.arg("--quit-running-discord");

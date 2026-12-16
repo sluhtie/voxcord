@@ -58,7 +58,7 @@ With **Discord Phoenix**, Discord is replacing Electron, the Chromium DOM, CSS, 
 2. **First launch of the unsigned beta:**
    - **macOS:** open Voxcord once. When macOS blocks it, go to **System Settings → Privacy & Security** and click **Open Anyway**.
    - **Windows:** if SmartScreen appears, click **More info → Run anyway**.
-   - **macOS, if Voxcord shows "Allow access to Discord":** newer macOS versions protect Discord's data folder, so Voxcord needs **Full Disk Access** to start Discord with your account. Click **Open Settings**, turn on **Voxcord** (or click **+** and choose it in Applications) and choose **Quit & Reopen** if macOS asks. Voxcord only reads Discord's folder. With this unsigned beta, macOS may forget the permission after a Voxcord update; Voxcord then shows the same screen again.
+   - **macOS, if Voxcord shows "Allow access to Discord":** newer macOS versions protect Discord's data folder, so Voxcord needs **Full Disk Access** to start Discord with your account. Click **Open Settings**, turn on **Voxcord** (or click **+** and choose it in Applications) and choose **Quit & Reopen** if macOS asks. Voxcord only reads Discord's folder. Voxcord releases are always signed with the same (self-signed) certificate, so macOS keeps this permission across Voxcord updates.
 3. Open **Voxcord** and click **Patch Discord** (one time). Voxcord creates a certificate on your computer and asks your OS to trust it for your user account (macOS asks for your password or Touch ID; Windows shows a security warning you confirm). The certificate is unique to your computer and never leaves it. You can close the Voxcord app afterwards.
 4. **Start Discord as usual** — from the Dock, the Start menu, Discord's own autostart, or after a Discord update. Voxcord is active automatically.
 5. In Discord, open **Settings** and scroll down the sidebar to the **Voxcord** section (**Voxcord**, **Plugins**, **Themes**). All plugins start **off** — turn on the ones you want under **Plugins**. Applying a theme under **Themes** restarts Discord with the new colors. The same **Plugins** and **Themes** settings are also in the Voxcord app itself, so they stay available even when a brand-new Discord version doesn't show the Voxcord section yet.
@@ -76,8 +76,8 @@ Voxcord keeps itself up to date. Its background service checks GitHub Releases e
 
 **Repair & Remove**
 
-- Something not working? Open the Voxcord app and click **Repair** — it re-applies everything (certificate trust, background service and, on macOS, Voxcord's copy of Discord).
-- To go back to plain Discord, open the Voxcord app and click **Remove**. This stops Voxcord and removes the background service, the certificate trust and, on macOS, Voxcord's copy of Discord; tick the checkbox to also delete your Voxcord settings. Discord is back to normal.
+- Something not working? Open the Voxcord app and click **Settings → Repair** — it re-applies everything (certificate trust, background service and, on macOS, Voxcord's copy of Discord).
+- To go back to plain Discord, open the Voxcord app and click **Settings → Remove**. This stops Voxcord and removes the background service, the certificate trust and, on macOS, Voxcord's copy of Discord; tick the checkbox to also delete your Voxcord settings. Discord is back to normal.
 - Then delete the app itself: on **macOS**, drag **Voxcord** from Applications to the Trash; on **Windows**, use **Settings → Apps → Installed apps → Voxcord → Uninstall** (the uninstaller also runs the removal, but keeps your Voxcord settings unless you deleted them with **Remove**).
 
 ---

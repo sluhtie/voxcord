@@ -5,6 +5,12 @@
 //! from the Dock / Start menu, by its own autostart or after a Discord update), the service quits
 //! it and starts it again through `voxcord run --themed`. It never touches Discord's files.
 //!
+//! Only Discord's real main process counts as "plain": never Voxcord's own copy of Discord or a
+//! helper process that re-uses Discord's executable (e.g. its crash handler), and on macOS only
+//! the Discord build itself (not Discord's launcher, so a Discord update can finish first).
+//! The engine runs in its own process group, so restarting the service (Repair, updates) never
+//! closes a running Discord.
+//!
 //! Safety valves: it only acts while no Voxcord session is running and never while an engine it
 //! started is still starting. The engine checks that it supports the installed Discord before it
 //! quits a running one, and falls back to a start without the in-Discord settings. If a start
@@ -68,6 +74,8 @@ pub fn run() {
         data_blocked = false;
         report(None, blocked_exe.as_deref());
     }
+    let own_dir = engine::data_dir();
+    let mut logged_ignored = false;
 
     loop {
         // An engine we started: wait while it starts/runs; learn how it ended.
@@ -112,11 +120,20 @@ pub fn run() {
         }
 
         let asked = start_requested.swap(false, Ordering::SeqCst);
-        let plain = plain_discord_exe(&mut sys);
+        let plain = plain_discord_exe(&mut sys, own_dir.as_deref());
         let blocked = match (&plain, &blocked_exe) {
             (Some(exe), Some(b)) => b == exe || b.as_os_str() == "*",
             _ => false,
         };
+        // Say once per Discord start why the service leaves it alone.
+        let ignored = plain.is_some() && blocked;
+        if ignored && !logged_ignored {
+            log_line(
+                LOG,
+                "Discord runs without Voxcord: left alone after an earlier failed start (open Voxcord and click Try again or Repair)",
+            );
+        }
+        logged_ignored = ignored;
 
         if !engine::session_running() && (asked || (plain.is_some() && !blocked)) {
             if dry_run {
@@ -133,6 +150,9 @@ pub fn run() {
                     data_blocked = true;
                     log_line(LOG, &format!("not starting: {}", engine::DATA_BLOCKED));
                     report(Some(engine::DATA_BLOCKED), blocked_exe.as_deref());
+                    // E.g. right after a Voxcord update macOS forgot the permission: show the app,
+                    // which explains how to allow it again.
+                    engine::open_app();
                 }
                 thread::sleep(POLL);
                 continue;
@@ -198,9 +218,11 @@ fn maybe_self_update() {
     }
 }
 
-/// Line-based control channel for the app: `ping` → `pong <version>`, `start` → start Discord with
+/// Line-based control channel for the app: `ping` → `pong <version> <build>`, `start` → start Discord with
 /// Voxcord now, `quit` → stop the service.
 fn serve_control(listener: TcpListener, start_requested: Arc<AtomicBool>) {
+    // Taken at start: after a reinstall the file on disk differs and the app restarts us.
+    let identity = crate::patch::own_identity();
     for stream in listener.incoming().flatten() {
         let mut line = String::new();
         let Ok(read_half) = stream.try_clone() else {
@@ -212,8 +234,7 @@ fn serve_control(listener: TcpListener, start_requested: Arc<AtomicBool>) {
         let mut stream = stream;
         match line.trim() {
             "ping" => {
-                let _ =
-                    stream.write_all(format!("pong {}\n", env!("CARGO_PKG_VERSION")).as_bytes());
+                let _ = stream.write_all(format!("pong {identity}\n").as_bytes());
             }
             "start" => {
                 start_requested.store(true, Ordering::SeqCst);
@@ -231,9 +252,10 @@ fn serve_control(listener: TcpListener, start_requested: Arc<AtomicBool>) {
     }
 }
 
-/// Executable of a Discord main process running WITHOUT Voxcord (no `--proxy-server` pointing
-/// at the local Voxcord proxy), if any.
-fn plain_discord_exe(sys: &mut System) -> Option<PathBuf> {
+/// Executable of Discord's main process when it runs WITHOUT Voxcord (no `--proxy-server` pointing
+/// at the local Voxcord proxy), if any. Processes inside Voxcord's data folder (its copy of
+/// Discord) and helpers that re-use Discord's executable under another name never count.
+fn plain_discord_exe(sys: &mut System, own_dir: Option<&Path>) -> Option<PathBuf> {
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
@@ -243,7 +265,19 @@ fn plain_discord_exe(sys: &mut System) -> Option<PathBuf> {
     );
     sys.processes().values().find_map(|p| {
         let exe = p.exe().filter(|e| is_discord_main_exe(e))?;
-        let ours = p.cmd().iter().any(|a| {
+        if own_dir.is_some_and(|d| exe.starts_with(d)) {
+            return None;
+        }
+        let cmd = p.cmd();
+        #[cfg(target_os = "macos")]
+        {
+            // The crash handler runs Discord's executable as "Discord Phoenix Crash Handler".
+            let arg0 = cmd.first().map(|a| a.to_string_lossy().into_owned())?;
+            if Path::new(&arg0).file_name() != exe.file_name() {
+                return None;
+            }
+        }
+        let ours = cmd.iter().any(|a| {
             a.to_string_lossy()
                 .starts_with("--proxy-server=http://127.0.0.1")
         });
@@ -251,21 +285,26 @@ fn plain_discord_exe(sys: &mut System) -> Option<PathBuf> {
     })
 }
 
-/// Discord's main executable (not its launcher stub or crash handler).
+/// Discord's main executable inside an installed Discord build (`phoenix-<version>`), not its
+/// launcher (macOS `/Applications/Discord.app` updates and then starts the build) or Voxcord's copy.
 fn is_discord_main_exe(exe: &Path) -> bool {
+    let in_build = |dir: Option<&Path>| {
+        dir.and_then(Path::file_name).is_some_and(|d| {
+            d.to_string_lossy()
+                .to_ascii_lowercase()
+                .starts_with("phoenix-")
+        })
+    };
     #[cfg(target_os = "macos")]
     {
-        exe.file_name().is_some_and(|n| n == "Discord") && exe.ends_with("Contents/MacOS/Discord")
+        // <…>/phoenix-<version>/Discord.app/Contents/MacOS/Discord
+        exe.ends_with("Discord.app/Contents/MacOS/Discord") && in_build(exe.ancestors().nth(4))
     }
     #[cfg(windows)]
     {
         exe.file_name()
             .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Discord.exe"))
-            && exe.parent().and_then(Path::file_name).is_some_and(|d| {
-                d.to_string_lossy()
-                    .to_ascii_lowercase()
-                    .starts_with("phoenix-")
-            })
+            && in_build(exe.parent())
     }
 }
 

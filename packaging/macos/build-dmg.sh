@@ -5,6 +5,11 @@
 #
 # Signing: ad-hoc by default. Set MACOS_SIGN_IDENTITY to a "Developer ID Application" identity to
 # sign for distribution (notarize the DMG afterwards with `xcrun notarytool`).
+#
+# Releases are signed with Voxcord's own self-signed certificate: set MACOS_SIGN_P12 (path to the
+# .p12) and MACOS_SIGN_P12_PASSWORD. Every build then has the same code identity, so macOS keeps
+# the permissions the user granted (Full Disk Access, microphone, …) across Voxcord updates; with
+# ad-hoc signing, each build is a "new app" to macOS. The certificate lives in a temporary keychain.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -17,6 +22,22 @@ DIST="$ROOT/dist"
 APP="$DIST/Voxcord.app"
 DMG="$DIST/Voxcord-$VERSION-macos-arm64.dmg"
 IDENTITY="${MACOS_SIGN_IDENTITY:--}"
+
+KEYCHAIN_ARGS=()
+if [[ -n "${MACOS_SIGN_P12:-}" ]]; then
+  mkdir -p "$DIST"
+  KEYCHAIN="$DIST/voxcord-signing.keychain-db"
+  KEYCHAIN_PW="$(/usr/bin/openssl rand -hex 16)"
+  rm -f "$KEYCHAIN"
+  security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+  trap 'security delete-keychain "$KEYCHAIN" 2>/dev/null || true' EXIT
+  security set-keychain-settings "$KEYCHAIN"
+  security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+  security import "$MACOS_SIGN_P12" -k "$KEYCHAIN" -P "${MACOS_SIGN_P12_PASSWORD:-}" -T /usr/bin/codesign >/dev/null
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PW" "$KEYCHAIN" >/dev/null
+  IDENTITY="${MACOS_SIGN_IDENTITY:-Voxcord Self-Signed Code Signing}"
+  KEYCHAIN_ARGS=(--keychain "$KEYCHAIN")
+fi
 
 cargo build --release --locked -p voxcord-launcher -p voxcord-app
 
@@ -68,9 +89,9 @@ cat > "$ENTITLEMENTS" <<ENT
 ENT
 
 # Sign the inner executables first, then the bundle.
-codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$APP/Contents/MacOS/voxcord"
-codesign --force --options runtime --timestamp=none --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP/Contents/MacOS/voxcord-app"
-codesign --force --options runtime --timestamp=none --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP"
+codesign --force --options runtime --timestamp=none ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$IDENTITY" "$APP/Contents/MacOS/voxcord"
+codesign --force --options runtime --timestamp=none ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP/Contents/MacOS/voxcord-app"
+codesign --force --options runtime --timestamp=none ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP"
 rm -f "$ENTITLEMENTS"
 codesign --verify --deep --strict "$APP"
 

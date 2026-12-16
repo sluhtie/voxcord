@@ -42,21 +42,35 @@ pub fn agent_request(cmd: &str) -> Option<String> {
 }
 
 pub fn agent_running() -> bool {
-    agent_version().is_some()
+    agent_identity().is_some()
 }
 
-/// Version of the running background service (`None` when it is not running).
-pub fn agent_version() -> Option<String> {
+/// `<version> <build>` of the running background service (`None` when it is not running).
+fn agent_identity() -> Option<String> {
     agent_request("ping")?
         .strip_prefix("pong")
         .map(|v| v.trim().to_string())
 }
 
-/// After Voxcord was updated, the still-running service is the old version: restart it from
-/// this executable.
-pub fn restart_if_outdated() {
-    if let Some(v) = agent_version() {
-        if v != env!("CARGO_PKG_VERSION") && autostart_installed() {
+/// `<version> <build>` of this app, as the service built from it reports itself.
+pub fn own_identity() -> String {
+    format!(
+        "{} {}",
+        env!("CARGO_PKG_VERSION"),
+        crate::engine::build_id()
+    )
+}
+
+/// Keeps the background service healthy once Discord is patched: starts it when it is not
+/// running and restarts it when it is a different build than this app (after an update or a
+/// reinstall). Its Voxcord session and Discord keep running (see `agent.rs`).
+pub fn ensure_agent() {
+    if !autostart_installed() {
+        return;
+    }
+    match agent_identity() {
+        Some(id) if id == own_identity() => {}
+        _ => {
             let _ = install();
         }
     }
@@ -148,7 +162,7 @@ pub fn install() -> Result<(), String> {
 
     // Wait briefly until the service answers.
     for _ in 0..20 {
-        if agent_version().as_deref() == Some(env!("CARGO_PKG_VERSION")) {
+        if agent_identity().as_deref() == Some(own_identity().as_str()) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(150));

@@ -1,295 +1,280 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-platform="{{PLATFORM}}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Voxcord</title>
 <style>
   :root {
-    --bg: #0b0d14;
-    --card: rgba(255, 255, 255, 0.035);
-    --card-border: rgba(255, 255, 255, 0.07);
-    --text: #eef0f7;
-    --sub: #a3a9bd;
-    --faint: #6d7489;
-    --ok: #3ccf91;
-    --warn: #f5b84d;
-    --err: #ff6b6b;
-    --indigo: #6366f1;
-    --violet: #8b5cf6;
-    --fuchsia: #d946ef;
-    --ember: #ff6b4a;
+    --bg: #09090b;
+    --muted-bg: #18181b;
+    --border: #27272a;
+    --input: #27272a;
+    --fg: #fafafa;
+    --muted: #a1a1aa;
+    --faint: #71717a;
+    --ring: #d4d4d8;
+    --destructive: #f87171;
+    --radius: 8px;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   html, body { height: 100%; }
   body {
-    margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", Inter, Roboto, sans-serif;
-    background:
-      radial-gradient(120% 70% at 0% 0%, rgba(99, 102, 241, 0.16), transparent 60%),
-      radial-gradient(90% 60% at 100% 0%, rgba(255, 107, 74, 0.10), transparent 60%),
-      var(--bg);
-    color: var(--text);
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Inter, Roboto, sans-serif;
     -webkit-user-select: none; user-select: none; cursor: default;
-    -webkit-font-smoothing: antialiased;
-    overflow: hidden;
+    -webkit-font-smoothing: antialiased; overflow: hidden;
   }
-  .app { height: 100%; display: flex; flex-direction: column; padding: 26px 26px 18px; }
+  .app { height: 100%; display: flex; flex-direction: column; }
+  button { font: inherit; color: inherit; border: none; background: none; cursor: pointer; padding: 0; }
+  button:disabled { cursor: default; opacity: 0.5; }
+  button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
-  header { display: flex; align-items: center; gap: 12px; }
-  header .logo { width: 44px; height: 44px; flex-shrink: 0; }
-  header .logo svg { width: 100%; height: 100%; display: block; }
-  header h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
-  .pill {
-    font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
-    color: #c4b5fd; background: rgba(139, 92, 246, 0.16); border: 1px solid rgba(139, 92, 246, 0.3);
+  /* Title bar (the window has no system title bar) */
+  .titlebar {
+    height: 48px; flex-shrink: 0; display: flex; align-items: center; gap: 10px;
+    padding: 0 8px 0 20px; border-bottom: 1px solid var(--border);
   }
-  header .spacer { flex: 1; }
+  [data-platform="macos"] .titlebar { padding-left: 94px; }
+  .brand { display: flex; align-items: center; gap: 8px; pointer-events: none; }
+  .brand .logo { width: 18px; height: 18px; }
+  .brand .logo svg { width: 100%; height: 100%; display: block; }
+  .brand .name { font-size: 13px; font-weight: 600; letter-spacing: -0.005em; }
+  .badge-outline {
+    font-size: 11px; font-weight: 500; line-height: 18px; padding: 0 7px;
+    border: 1px solid var(--border); border-radius: 999px; color: var(--muted);
+  }
+  .titlebar .spacer { flex: 1; align-self: stretch; }
+  .win-controls { display: none; gap: 2px; }
+  [data-platform="windows"] .win-controls { display: flex; }
+  .win-controls button {
+    width: 34px; height: 30px; border-radius: 6px; display: grid; place-items: center; color: var(--muted);
+  }
+  .win-controls button:hover { background: var(--muted-bg); color: var(--fg); }
+  .win-controls svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 1.5; fill: none; stroke-linecap: round; }
 
-  main {
-    flex: 1; display: flex; flex-direction: column; gap: 16px; margin-top: 26px; min-height: 0;
-    overflow-y: auto; margin-right: -8px; padding-right: 8px;
-  }
-  main::-webkit-scrollbar { width: 8px; }
-  main::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 8px; }
-  footer { flex-shrink: 0; }
-  main { margin-top: 18px; }
+  /* Tabs */
   .tabs {
-    display: flex; gap: 4px; margin-top: 20px; padding: 4px; flex-shrink: 0;
-    background: rgba(255, 255, 255, 0.04); border: 1px solid var(--card-border); border-radius: 12px;
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; flex-shrink: 0;
+    margin: 20px 24px 0; padding: 3px; background: var(--muted-bg); border-radius: var(--radius);
   }
-  .tabs button { flex: 1; height: 34px; font-size: 13.5px; font-weight: 600; color: var(--sub); background: transparent; border-radius: 9px; }
-  .tabs button:hover { color: var(--text); }
-  .tabs button.active { color: var(--text); background: rgba(255, 255, 255, 0.09); }
-  .tab { display: flex; flex-direction: column; gap: 16px; flex: 1; min-height: 0; }
-  .list { display: flex; flex-direction: column; gap: 10px; }
-  .item {
-    display: flex; align-items: center; gap: 14px;
-    background: var(--card); border: 1px solid var(--card-border); border-radius: 14px; padding: 14px 16px;
-  }
-  .item.current { border-color: rgba(60, 207, 145, 0.35); }
-  .item .info { flex: 1; min-width: 0; }
-  .item h4 { margin: 0; font-size: 14.5px; font-weight: 650; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .item .ver { font-size: 12px; color: var(--faint); font-weight: 500; }
-  .item p { margin: 4px 0 0; font-size: 13px; line-height: 1.45; color: var(--sub); }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .chip {
-    font-size: 10.5px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase;
-    color: var(--faint); background: rgba(255, 255, 255, 0.05); border-radius: 6px; padding: 2px 7px;
-  }
-  .switch { width: 42px; height: 24px; border-radius: 999px; background: rgba(255, 255, 255, 0.16); position: relative; flex-shrink: 0; padding: 0; }
-  .switch::after {
-    content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
-    border-radius: 50%; background: white; transition: transform 0.15s;
-  }
-  .switch.on { background: var(--ok); }
-  .switch.on::after { transform: translateX(18px); }
-  .swatches { display: flex; gap: 5px; margin-top: 8px; }
-  .swatch { width: 16px; height: 16px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.22); }
-  .tag-active {
-    font-size: 10.5px; font-weight: 700; color: var(--ok); background: rgba(60, 207, 145, 0.12);
-    padding: 2px 7px; border-radius: 6px; text-transform: uppercase; letter-spacing: 0.02em;
-  }
-  .small-btn {
-    height: 32px; padding: 0 14px; font-size: 13px; font-weight: 600; flex-shrink: 0;
-    color: var(--text); background: rgba(255, 255, 255, 0.07); border: 1px solid var(--card-border); border-radius: 9px;
-  }
-  .small-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.11); }
-  .small-btn.accent { border: none; background: linear-gradient(120deg, var(--indigo), var(--violet) 60%, var(--fuchsia)); }
-  .note { font-size: 12.5px; color: var(--faint); line-height: 1.5; margin: 0; }
-  .update {
-    display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--sub);
-    background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 10px 12px 10px 14px;
-  }
-  .update.avail { border-color: rgba(139, 92, 246, 0.45); background: rgba(139, 92, 246, 0.10); color: var(--text); }
-  .update span.t { flex: 1; min-width: 0; }
-  .update a { color: var(--sub); cursor: pointer; text-decoration: none; font-weight: 600; }
-  .update a:hover { color: var(--text); }
-  .toggle-row { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--sub); }
+  .tabs button { height: 30px; font-size: 13px; font-weight: 500; color: var(--muted); border-radius: 6px; }
+  .tabs button:hover { color: var(--fg); }
+  .tabs button.active { color: var(--fg); background: var(--bg); box-shadow: 0 0 0 1px var(--border); }
 
-  .hero { display: flex; gap: 14px; align-items: flex-start; }
-  .badge {
-    width: 44px; height: 44px; border-radius: 14px; flex-shrink: 0;
-    display: grid; place-items: center;
-    background: rgba(255, 255, 255, 0.05); border: 1px solid var(--card-border);
-  }
-  .badge svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  .badge.ok { color: var(--ok); background: rgba(60, 207, 145, 0.10); border-color: rgba(60, 207, 145, 0.25); }
-  .badge.warn { color: var(--warn); background: rgba(245, 184, 77, 0.10); border-color: rgba(245, 184, 77, 0.25); }
-  .badge.err { color: var(--err); background: rgba(255, 107, 107, 0.10); border-color: rgba(255, 107, 107, 0.25); }
-  .badge.live { color: #c4b5fd; background: rgba(139, 92, 246, 0.14); border-color: rgba(139, 92, 246, 0.3); }
-  .hero h2 { margin: 2px 0 6px; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; }
-  .hero p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--sub); }
+  main { flex: 1; min-height: 0; overflow-y: auto; padding: 24px; }
+  main::-webkit-scrollbar { width: 10px; }
+  main::-webkit-scrollbar-thumb { background: var(--border); border-radius: 10px; border: 3px solid var(--bg); }
+  .tab { display: flex; flex-direction: column; gap: 20px; }
 
-  .checklist { background: var(--card); border: 1px solid var(--card-border); border-radius: 14px; padding: 4px 16px; }
-  .check { display: flex; align-items: center; gap: 12px; padding: 12px 0; font-size: 14px; }
-  .check + .check { border-top: 1px solid rgba(255, 255, 255, 0.05); }
-  .dot {
-    width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center;
-    border: 1.5px solid rgba(255, 255, 255, 0.2);
-  }
-  .dot svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; display: none; }
-  .check.done .dot { background: var(--ok); border-color: var(--ok); color: #07140e; }
-  .check.done .dot svg { display: block; }
-  .check.todo .dot { border-color: var(--warn); }
-  .check.bad .dot { border-color: var(--err); }
+  /* Status */
+  .status { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 500; color: var(--muted); }
+  .status .sdot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+  .status.ok .sdot { background: #22c55e; }
+  .status.warn .sdot { background: #f59e0b; }
+  .status.err .sdot { background: #ef4444; }
+  .hero h2 { margin: 8px 0 6px; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.3; }
+  .hero p { margin: 0; color: var(--muted); }
+
+  .card { border: 1px solid var(--border); border-radius: var(--radius); }
+  .rows > * + * { border-top: 1px solid var(--border); }
+  .check { display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 16px; }
   .check .label { flex: 1; }
-  .check .meta { color: var(--faint); font-size: 12.5px; }
+  .check .meta { color: var(--faint); font-size: 13px; }
+  .ind {
+    width: 18px; height: 18px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center;
+    border: 1.5px solid var(--input);
+  }
+  .ind svg { width: 11px; height: 11px; fill: none; stroke: var(--bg); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; display: none; }
+  .check.done .ind { background: var(--fg); border-color: var(--fg); }
+  .check.done .ind svg { display: block; }
+  .check.bad .ind { border-color: var(--destructive); }
 
-  .kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-  .kpi { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 12px 12px 11px; min-width: 0; }
-  .kpi .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
-  .kpi .l { font-size: 11.5px; color: var(--faint); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .kpi { padding: 14px 16px; }
+  .kpi .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .kpi .l { font-size: 12px; color: var(--faint); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  .hint {
-    font-size: 13px; line-height: 1.5; color: var(--sub);
-    background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(99, 102, 241, 0.2);
-    border-radius: 12px; padding: 11px 14px;
-  }
-  .hint b { color: var(--text); font-weight: 600; }
-  .error {
-    font-size: 13px; line-height: 1.5; color: #ffc9c9; word-break: break-word;
-    background: rgba(255, 107, 107, 0.08); border: 1px solid rgba(255, 107, 107, 0.25);
-    border-radius: 12px; padding: 11px 14px;
-  }
+  .alert { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; font-size: 13px; color: var(--muted); }
+  .alert b { color: var(--fg); font-weight: 500; }
+  .alert.error { border-color: rgba(239, 68, 68, 0.4); color: var(--destructive); word-break: break-word; }
 
-  .grow { flex: 1; }
-  .actions { display: flex; flex-direction: column; gap: 10px; flex-shrink: 0; margin-top: 14px; }
-  button {
-    font: inherit; border: none; cursor: pointer; border-radius: 12px;
-    transition: filter 0.15s, transform 0.05s, background 0.15s, opacity 0.15s;
+  .row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; min-height: 52px; }
+  .row .info { flex: 1; min-width: 0; }
+  .row .t { font-weight: 500; }
+  .row .s { font-size: 13px; color: var(--muted); }
+  .section-label { font-size: 12px; font-weight: 500; color: var(--faint); margin: 0 0 -10px; }
+
+  /* Buttons */
+  .btn {
+    height: 40px; border-radius: var(--radius); font-size: 14px; font-weight: 500;
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px;
+    transition: background 0.15s, opacity 0.15s;
   }
-  button:active { transform: translateY(1px); }
-  button:disabled { cursor: default; opacity: 0.6; transform: none; }
-  .primary {
-    height: 48px; font-size: 15px; font-weight: 650; color: white;
-    background: linear-gradient(120deg, var(--indigo), var(--violet) 45%, var(--fuchsia) 75%, var(--ember));
-    box-shadow: 0 8px 24px -10px rgba(139, 92, 246, 0.7);
-    display: flex; align-items: center; justify-content: center; gap: 10px;
-  }
-  .primary:hover:not(:disabled) { filter: brightness(1.08); }
-  .secondary {
-    height: 44px; font-size: 14px; font-weight: 600; color: var(--text);
-    background: rgba(255, 255, 255, 0.06); border: 1px solid var(--card-border);
-  }
-  .secondary:hover:not(:disabled) { background: rgba(255, 255, 255, 0.09); }
+  .btn-primary { background: var(--fg); color: var(--bg); }
+  .btn-primary:hover:not(:disabled) { background: #e4e4e7; }
+  .btn-outline { border: 1px solid var(--border); color: var(--fg); }
+  .btn-outline:hover:not(:disabled) { background: var(--muted-bg); }
+  .btn-destructive { background: #dc2626; color: #fff; }
+  .btn-destructive:hover:not(:disabled) { background: #b91c1c; }
+  .btn-sm { height: 32px; padding: 0 12px; font-size: 13px; border-radius: 6px; flex-shrink: 0; }
+  .btn-ghost { color: var(--muted); }
+  .btn-ghost:hover:not(:disabled) { color: var(--fg); background: var(--muted-bg); }
   .spinner {
-    width: 16px; height: 16px; border-radius: 50%;
-    border: 2px solid rgba(255, 255, 255, 0.35); border-top-color: white;
-    animation: spin 0.8s linear infinite; display: none;
+    width: 14px; height: 14px; border-radius: 50%; display: none;
+    border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.7s linear infinite;
   }
   .busy .spinner { display: block; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
+  .switch { width: 36px; height: 20px; border-radius: 999px; background: var(--input); position: relative; flex-shrink: 0; }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+    border-radius: 50%; background: var(--muted); transition: transform 0.15s, background 0.15s;
+  }
+  .switch.on { background: var(--fg); }
+  .switch.on::after { transform: translateX(16px); background: var(--bg); }
+
+  .actions { flex-shrink: 0; padding: 16px 24px 0; }
+  .actions .btn { width: 100%; }
+  .section { display: flex; flex-direction: column; gap: 10px; }
+  .section-title { font-size: 13px; font-weight: 500; color: var(--muted); margin: 0; }
+
   footer {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    margin-top: 16px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.06);
-    font-size: 12.5px; color: var(--faint);
+    flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+    padding: 16px 24px 18px; font-size: 12px; color: var(--faint);
   }
   footer .links { display: flex; gap: 16px; }
-  footer a { color: var(--sub); text-decoration: none; cursor: pointer; }
-  footer a:hover { color: var(--text); }
+  footer a { color: var(--muted); cursor: pointer; }
+  footer a:hover { color: var(--fg); }
 
+  /* Plugins / themes */
+  .note { margin: 0; font-size: 13px; color: var(--muted); }
+  .item { display: flex; align-items: flex-start; gap: 16px; padding: 16px; }
+  .item .info { flex: 1; min-width: 0; }
+  .item h4 { margin: 0; font-size: 14px; font-weight: 500; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .item .ver { font-size: 12px; color: var(--faint); font-weight: 400; }
+  .item p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; line-height: 18px; }
+  .item .switch, .item .btn-sm { margin-top: 2px; }
+  .swatches { display: flex; gap: 4px; margin-top: 10px; }
+  .swatch { width: 14px; height: 14px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.15); }
+
+  /* Dialog */
   .modal-bg {
-    position: fixed; inset: 0; background: rgba(5, 6, 10, 0.7); backdrop-filter: blur(6px);
-    display: none; align-items: center; justify-content: center; padding: 24px; z-index: 10;
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.8); z-index: 10;
+    display: none; align-items: center; justify-content: center; padding: 24px;
   }
   .modal-bg.open { display: flex; }
-  .modal {
-    width: 100%; max-width: 380px; background: #141826; border: 1px solid var(--card-border);
-    border-radius: 16px; padding: 20px; box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.8);
-  }
-  .modal h3 { margin: 0 0 8px; font-size: 17px; }
-  .modal p { margin: 0 0 16px; font-size: 14px; line-height: 1.5; color: var(--sub); }
-  .modal label { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; color: var(--sub); margin: -4px 0 16px; cursor: pointer; }
-  .modal .row { display: flex; gap: 10px; }
-  .modal .row button { flex: 1; height: 42px; }
-  .row2 { display: flex; gap: 10px; }
-  .row2 button { flex: 1; }
-  .danger { color: white; font-weight: 650; background: #d64545; }
-  .secondary.danger-text { color: #ff9b9b; }
-  .danger:hover:not(:disabled) { filter: brightness(1.1); }
+  .modal { width: 100%; max-width: 380px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
+  .modal h3 { margin: 0 0 8px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+  .modal p { margin: 0 0 20px; font-size: 14px; color: var(--muted); }
+  .modal label { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; color: var(--muted); margin: -6px 0 20px; cursor: pointer; }
+  .modal label input { accent-color: #fafafa; margin-top: 3px; }
+  .modal .buttons { display: flex; gap: 8px; justify-content: flex-end; }
 </style>
 </head>
 <body>
 <div class="app">
-  <header>
-    <div class="logo">{{LOGO}}</div>
-    <h1>Voxcord</h1>
-    <span class="pill">Beta</span>
+  <div class="titlebar" id="titlebar">
+    <div class="brand">
+      <div class="logo">{{LOGO}}</div>
+      <span class="name">Voxcord</span>
+      <span class="badge-outline">Beta</span>
+    </div>
     <div class="spacer"></div>
-  </header>
+    <div class="win-controls">
+      <button id="w-min" aria-label="Minimize"><svg viewBox="0 0 16 16"><path d="M3.5 8h9"/></svg></button>
+      <button id="w-close" aria-label="Close"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+  </div>
 
   <nav class="tabs">
     <button data-tab="home" class="active">Home</button>
     <button data-tab="plugins">Plugins</button>
     <button data-tab="themes">Themes</button>
+    <button data-tab="settings">Settings</button>
   </nav>
 
   <main>
    <div class="tab" id="tab-home">
     <div class="hero">
-      <div class="badge" id="badge"></div>
-      <div>
-        <h2 id="title">Checking your setup…</h2>
-        <p id="desc">One moment.</p>
-      </div>
+      <span class="status" id="badge"><span class="sdot"></span><span id="badge-text">Checking</span></span>
+      <h2 id="title">Checking your setup…</h2>
+      <p id="desc">One moment.</p>
     </div>
 
-    <div class="checklist">
-      <div class="check" id="c-discord"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Discord installed</div><div class="meta" id="m-discord"></div></div>
-      <div class="check" id="c-patched"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Discord patched</div><div class="meta" id="m-patched"></div></div>
-      <div class="check" id="c-service"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Background service</div><div class="meta" id="m-service"></div></div>
-      <div class="check" id="c-run"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Active in Discord</div><div class="meta" id="m-run"></div></div>
+    <div class="card rows">
+      <div class="check" id="c-discord"><div class="ind"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Discord installed</div><div class="meta" id="m-discord"></div></div>
+      <div class="check" id="c-patched"><div class="ind"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Discord patched</div><div class="meta" id="m-patched"></div></div>
+      <div class="check" id="c-service"><div class="ind"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Background service</div><div class="meta" id="m-service"></div></div>
+      <div class="check" id="c-run"><div class="ind"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Active in Discord</div><div class="meta" id="m-run"></div></div>
     </div>
 
     <div class="kpis" id="kpis" hidden>
-      <div class="kpi"><div class="v" id="k-notrack">0</div><div class="l">Trackers blocked</div></div>
-      <div class="kpi"><div class="v" id="k-events">0</div><div class="l">Live events</div></div>
-      <div class="kpi"><div class="v" id="k-msgs">0</div><div class="l">Cached messages</div></div>
+      <div class="card kpi"><div class="v" id="k-notrack">0</div><div class="l">Trackers blocked</div></div>
+      <div class="card kpi"><div class="v" id="k-events">0</div><div class="l">Live events</div></div>
+      <div class="card kpi"><div class="v" id="k-msgs">0</div><div class="l">Messages</div></div>
     </div>
 
-    <div class="hint" id="hint" hidden></div>
-    <div class="error" id="error" hidden></div>
-
-    <div class="update" id="update" hidden>
-      <span class="t" id="update-text"></span>
-      <button class="small-btn accent" id="update-btn" hidden>Update now</button>
-      <a id="update-check">Check now</a>
-    </div>
-    <div class="toggle-row" id="auto-row" hidden>
-      <button class="switch" id="auto-switch" aria-label="Install updates automatically"></button>
-      <span>Install updates automatically</span>
-    </div>
-
-    <div class="grow"></div>
+    <div class="alert" id="hint" hidden></div>
+    <div class="alert error" id="error" hidden></div>
 
    </div>
 
    <div class="tab" id="tab-plugins" hidden>
     <p class="note">Plugins are off until you turn them on. Changes apply right away, also while Discord is running.</p>
-    <div class="list" id="plugin-list"><p class="note">Loading…</p></div>
+    <div class="card rows" id="plugin-list"><p class="note" style="padding:16px">Loading…</p></div>
    </div>
 
    <div class="tab" id="tab-themes" hidden>
     <p class="note" id="theme-note">Pick a color theme for Discord.</p>
-    <div class="list" id="theme-list"><p class="note">Loading…</p></div>
+    <div class="card rows" id="theme-list"><p class="note" style="padding:16px">Loading…</p></div>
+   </div>
+   <div class="tab" id="tab-settings" hidden>
+    <div class="section" id="update-section" hidden>
+      <p class="section-title">Updates</p>
+    <div class="card rows" id="update-card">
+      <div class="row" id="update">
+        <div class="info"><div class="t">Voxcord {{VERSION}}</div><div class="s" id="update-text"></div></div>
+        <button class="btn btn-primary btn-sm" id="update-btn" hidden>Update now</button>
+        <button class="btn btn-ghost btn-sm" id="update-check">Check now</button>
+      </div>
+      <div class="row" id="auto-row">
+        <div class="info"><div class="t">Automatic updates</div><div class="s">Installed when Discord isn't running with Voxcord.</div></div>
+        <button class="switch" id="auto-switch" aria-label="Install updates automatically"></button>
+      </div>
+    </div>
+    </div>
+    <div class="section">
+      <p class="section-title">Troubleshooting</p>
+      <div class="card rows">
+        <div class="row">
+          <div class="info"><div class="t">Repair</div><div class="s">Sets up the certificate, the background service and Voxcord's copy of Discord again.</div></div>
+          <button class="btn btn-outline btn-sm" id="b-repair">Repair</button>
+        </div>
+        <div class="row">
+          <div class="info"><div class="t">Logs</div><div class="s">Opens the folder with Voxcord's log files.</div></div>
+          <button class="btn btn-outline btn-sm" id="b-logs">Open</button>
+        </div>
+        <div class="row">
+          <div class="info"><div class="t">Remove Voxcord</div><div class="s">Puts Discord back to normal.</div></div>
+          <button class="btn btn-outline btn-sm" id="b-remove">Remove</button>
+        </div>
+      </div>
+    </div>
    </div>
   </main>
 
   <div class="actions" id="home-actions">
-    <button class="primary" id="primary"><span class="spinner"></span><span id="primary-label">Please wait…</span></button>
-    <div class="row2" id="row2" hidden>
-      <button class="secondary" id="b-repair">Repair</button>
-      <button class="secondary danger-text" id="b-remove">Remove</button>
-    </div>
+    <button class="btn btn-primary" id="primary"><span class="spinner"></span><span id="primary-label">Please wait…</span></button>
   </div>
 
   <footer>
-    <span>v{{VERSION}} Beta</span>
+    <span>Version {{VERSION}}</span>
     <div class="links">
-      <a id="l-logs">Logs</a>
       <a id="l-repo">GitHub</a>
     </div>
   </footer>
@@ -300,22 +285,16 @@
     <h3 id="modal-title"></h3>
     <p id="modal-text"></p>
     <label id="modal-check-wrap" hidden><input type="checkbox" id="modal-check" /> <span id="modal-check-label"></span></label>
-    <div class="row">
-      <button class="secondary" id="modal-cancel">Cancel</button>
-      <button class="primary" id="modal-ok"></button>
+    <div class="buttons">
+      <button class="btn btn-outline" id="modal-cancel">Cancel</button>
+      <button class="btn btn-primary" id="modal-ok"></button>
     </div>
   </div>
 </div>
 
 <script>
-const ICONS = {
-  ok: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
-  warn: '<svg viewBox="0 0 24 24"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9"/></svg>',
-  err: '<svg viewBox="0 0 24 24"><path d="M15 9l-6 6M9 9l6 6"/><circle cx="12" cy="12" r="9"/></svg>',
-  live: '<svg viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z"/></svg>',
-  wait: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
-  patch: '<svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/><path d="M12 9v6M9 12h6"/></svg>',
-};
+/// Status label shown above the title for each state.
+const STATUS = { ok: ["ok", "Ready"], live: ["ok", "Active"], patch: ["", "Not patched"], warn: ["warn", "Action needed"], err: ["err", "Error"], wait: ["", "Checking"] };
 
 let nextId = 1;
 const pending = new Map();
@@ -377,7 +356,7 @@ function render() {
   setCheck("c-service", service ? "done" : (s.patched ? "bad" : ""), service ? "Running" : "");
   setCheck("c-run", running ? "done" : "", running ? "Active" : (action === "open" ? "Starting…" : ""));
 
-  let badge = "wait", title, desc, primary = null, hint = "", row2 = false;
+  let badge = "wait", title, desc, primary = null, hint = "";
   if (s.error) {
     badge = "err"; title = "Something is wrong"; desc = s.error;
   } else if (!snap) {
@@ -391,7 +370,6 @@ function render() {
     desc = "macOS protects Discord's data. To start Discord with your account, Voxcord needs Full Disk Access. Voxcord only uses it for Discord.";
     hint = "Click <b>Open Settings</b> and turn on <b>Voxcord</b>. If it is not listed, click <b>+</b> and choose Voxcord in Applications. If macOS asks, choose <b>Quit &amp; Reopen</b>.";
     primary = { label: "Open Settings", run: () => fire("openPrivacy") };
-    row2 = !!s.patched;
   } else if (!discord) {
     badge = "warn"; title = "Discord not found";
     desc = "Install the Discord desktop app, open it once and sign in. Then come back here.";
@@ -409,31 +387,26 @@ function render() {
     badge = "warn"; title = "Voxcord needs a repair";
     desc = !trusted ? "The certificate trust is missing." : "The Voxcord background service is not running.";
     primary = { label: "Repair", busy: action === "repair", run: doRepair };
-    row2 = true;
   } else if (running && s.integration && s.integration.active === false) {
     badge = "warn"; title = "Voxcord is active (limited)";
     desc = "Discord runs with Voxcord's privacy features and plugins. Your Discord version is newer than this Voxcord, so the Voxcord settings inside Discord are unavailable until you update Voxcord.";
-    row2 = true;
   } else if (running) {
     badge = "live"; title = "Voxcord is active";
     desc = "Discord runs with Voxcord. You can close this window.";
     hint = "Plugins and themes: in Discord, open <b>Settings</b> and scroll down to <b>Voxcord</b>.";
-    row2 = true;
   } else if (s.agentBlocked) {
     badge = "warn"; title = "Voxcord is paused";
     desc = "Voxcord could not start with your current Discord, so Discord runs normally without Voxcord for now. Try again, or click Repair.";
     primary = { label: action === "open" ? "Starting Discord…" : "Try again", busy: action === "open", run: doOpen };
-    row2 = true;
   } else {
     badge = "ok"; title = "Discord is patched";
     desc = "Start Discord as usual and Voxcord is included automatically. You can close this window.";
     primary = { label: action === "open" ? "Starting Discord…" : "Open Discord", busy: action === "open", run: doOpen };
-    row2 = true;
   }
   if (!lastError && s.agentError && s.patched && !running && !blocked) lastError = friendly(s.agentError);
 
-  $("badge").className = "badge " + (badge === "patch" ? "live" : badge);
-  $("badge").innerHTML = ICONS[badge];
+  $("badge").className = "status " + STATUS[badge][0];
+  $("badge-text").textContent = STATUS[badge][1];
   $("title").textContent = title;
   $("desc").textContent = desc;
 
@@ -460,14 +433,13 @@ function render() {
   $("error").textContent = lastError || "";
 
   const btn = $("primary");
-  btn.hidden = !primary;
+  $("home-actions").hidden = tab !== "home" || !primary;
   if (primary) {
     $("primary-label").textContent = primary.label;
     btn.classList.toggle("busy", !!primary.busy);
     btn.disabled = !!primary.busy || !primary.run || !!action;
     btn.onclick = primary.run;
   }
-  $("row2").hidden = !row2;
   $("b-repair").disabled = !!action;
   $("b-remove").disabled = !!action;
   $("b-repair").textContent = action === "repair" ? "Repairing…" : "Repair";
@@ -495,7 +467,7 @@ async function run(name, cmd, args) {
 }
 
 const doPatch = () => run("patch", "patch");
-const doRepair = () => run("repair", "repair");
+const doRepair = () => { selectTab("home"); return run("repair", "repair"); };
 async function doOpen() {
   await run("open", "openDiscord");
   // Starting can take a little while (first start / after Discord updates); stop the spinner later.
@@ -511,6 +483,7 @@ async function doRemove() {
     check: "Also delete my Voxcord settings (plugins, theme choice)",
   });
   if (!res) return;
+  selectTab("home");
   const r = await run("remove", "remove", { purge: res.checked });
   if (r.ok) {
     await confirmModal({
@@ -527,7 +500,7 @@ function confirmModal({ title, text, ok, danger, check, noCancel }) {
     $("modal-title").textContent = title;
     $("modal-text").textContent = text;
     $("modal-ok").textContent = ok;
-    $("modal-ok").className = danger ? "danger" : "primary";
+    $("modal-ok").className = "btn " + (danger ? "btn-destructive" : "btn-primary");
     $("modal-check-wrap").hidden = !check;
     $("modal-check").checked = false;
     $("modal-check-label").textContent = check || "";
@@ -543,17 +516,16 @@ $("b-repair").onclick = doRepair;
 $("b-remove").onclick = doRemove;
 // ---- Tabs ----
 let tab = "home";
-document.querySelectorAll(".tabs button").forEach((b) => {
-  b.onclick = () => {
-    tab = b.dataset.tab;
-    document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x === b));
-    ["home", "plugins", "themes"].forEach((t) => { $("tab-" + t).hidden = t !== tab; });
-    $("home-actions").hidden = tab !== "home";
-    document.querySelector("main").scrollTop = 0;
-    if (tab === "plugins") loadPlugins();
-    if (tab === "themes") loadThemes();
-  };
-});
+function selectTab(name) {
+  tab = name;
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x.dataset.tab === name));
+  ["home", "plugins", "themes", "settings"].forEach((t) => { $("tab-" + t).hidden = t !== name; });
+  document.querySelector("main").scrollTop = 0;
+  if (name === "plugins") loadPlugins();
+  if (name === "themes") loadThemes();
+  render();
+}
+document.querySelectorAll(".tabs button").forEach((b) => { b.onclick = () => selectTab(b.dataset.tab); });
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -561,7 +533,7 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 async function loadPlugins() {
   const r = await call("plugins");
   const list = $("plugin-list");
-  if (!r.ok) { list.innerHTML = '<p class="note">' + esc(r.error) + "</p>"; return; }
+  if (!r.ok) { list.innerHTML = '<p class="note" style="padding:16px">' + esc(r.error) + "</p>"; return; }
   list.innerHTML = "";
   for (const p of r.result) {
     const el = document.createElement("div");
@@ -585,7 +557,7 @@ async function loadPlugins() {
 async function loadThemes() {
   const r = await call("themes");
   const list = $("theme-list");
-  if (!r.ok) { list.innerHTML = '<p class="note">' + esc(r.error) + "</p>"; return; }
+  if (!r.ok) { list.innerHTML = '<p class="note" style="padding:16px">' + esc(r.error) + "</p>"; return; }
   const running = !!(snap && snap.running);
   $("theme-note").textContent = running
     ? "Pick a color theme for Discord. Discord restarts once to apply it."
@@ -597,16 +569,16 @@ async function loadThemes() {
   for (const t of entries) {
     const isActive = (t.id === "none" && !active) || t.id === active;
     const el = document.createElement("div");
-    el.className = "item" + (isActive ? " current" : "");
+    el.className = "item";
     el.innerHTML =
       '<div class="info"><h4>' + esc(t.name) + (t.version ? ' <span class="ver">v' + esc(t.version) + "</span>" : "") +
-      (isActive ? ' <span class="tag-active">Active</span>' : "") + "</h4>" +
+      (isActive ? ' <span class="badge-outline">Active</span>' : "") + "</h4>" +
       "<p>" + esc(t.description) + "</p>" +
       ((t.preview_colors || []).length
         ? '<div class="swatches">' + t.preview_colors.map((c) => '<span class="swatch" style="background:' + esc(c) + '"></span>').join("") + "</div>"
         : "") + "</div>" +
-      (isActive ? "" : '<button class="small-btn">Use</button>');
-    const btn = el.querySelector(".small-btn");
+      (isActive ? "" : '<button class="btn btn-outline btn-sm">Use</button>');
+    const btn = el.querySelector(".btn-sm");
     if (btn) {
       btn.onclick = async () => {
         if (running) {
@@ -636,15 +608,13 @@ async function checkUpdate() {
 }
 function renderUpdate() {
   const supported = !!(snap && snap.updateSupported);
-  $("update").hidden = !supported;
-  $("auto-row").hidden = !supported;
+  $("update-section").hidden = !supported;
   if (!supported) return;
   const avail = updateInfo && updateInfo.version;
-  $("update").classList.toggle("avail", !!avail);
   $("update-text").textContent = action === "update" ? "Installing the update… Voxcord restarts by itself."
-    : avail ? "Voxcord " + updateInfo.version + " is available."
+    : avail ? "Version " + updateInfo.version + " is available."
     : updateError ? "Could not check for updates."
-    : updateInfo === null ? "Voxcord v{{VERSION}} is up to date." : "Checking for updates…";
+    : updateInfo === null ? "Up to date." : "Checking for updates…";
   $("update-btn").hidden = !avail || action === "update";
   $("update-check").hidden = !!avail || action === "update";
   $("auto-switch").classList.toggle("on", !!snap.autoUpdate);
@@ -664,7 +634,14 @@ $("auto-switch").onclick = async () => {
   await refresh();
 };
 
-$("l-logs").onclick = () => fire("openLogs");
+// ---- Window (custom title bar) ----
+$("titlebar").addEventListener("mousedown", (e) => {
+  if (e.button === 0 && !e.target.closest("button")) fire("drag");
+});
+$("w-min").onclick = () => fire("minimize");
+$("w-close").onclick = () => fire("quit");
+
+$("b-logs").onclick = () => fire("openLogs");
 $("l-repo").onclick = () => fire("openRepo");
 document.addEventListener("contextmenu", (e) => e.preventDefault());
 
