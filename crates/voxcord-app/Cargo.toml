@@ -21,6 +21,7 @@ serde_json.workspace = true
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 directories.workspace = true
 png = "0.18"
+ring.workspace = true
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tao = "0.38"
 wry = "0.58"

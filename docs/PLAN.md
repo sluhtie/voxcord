@@ -232,7 +232,8 @@ Full experimental instructions live in [recon/phase-0-runbook.md](recon/phase-0-
 ### Phase 4: Automation & Ecosystem
 - [ ] **Automated Offset CI:** Detects new Phoenix builds (Stable, PTB, Canary; macOS + Windows + Linux) → runs `tools/sigscan` → verifies unique hits → publishes Ed25519-signed `offsets.json` automatically loaded by clients.
 - [x] **Desktop App & Installers (0.1.0 Beta):** `voxcord-app` with one-click **Patch Discord** / **Repair** / **Remove** and a login background service (`voxcord-app --background`) that routes normal Discord starts through Voxcord; macOS DMG and per-user Windows installer; `voxcord uninstall [--purge]`.
-- [ ] **Installer follow-ups:** code signing / notarization and auto-update.
+- [x] **Self-update:** the background service checks GitHub Releases every 6 h and installs newer versions while no Voxcord session runs; the installer is verified against `SHA256SUMS.txt`. The app shows available updates and can turn automatic updates off. Plugin and theme settings are also in the app (Plugins / Themes tabs), so Voxcord stays usable when a new Discord build is not supported yet.
+- [ ] **Installer follow-ups:** code signing / notarization, and signing the release checksums (Ed25519) so updates are verified against a key embedded in the app rather than only against GitHub.
 - [ ] **Community Ecosystem:** Curated plugin & theme registry, developer documentation, and `@voxcord/cli` for building and packaging user plugins.
 
 ---

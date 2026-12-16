@@ -56,12 +56,20 @@ Name: "{autodesktop}\Voxcord"; Filename: "{app}\voxcord-app.exe"; Tasks: desktop
 ; After an update: restart the background service (only if Discord was patched).
 Filename: "{app}\voxcord-app.exe"; Parameters: "--restart-service"; Flags: runhidden waituntilterminated
 Filename: "{app}\voxcord-app.exe"; Description: "Open Voxcord"; Flags: nowait postinstall skipifsilent
+; Self-update started from the Voxcord window (`/OPENAPP=1`): reopen the window afterwards.
+Filename: "{app}\voxcord-app.exe"; Flags: nowait; Check: OpenAppAfterUpdate
 
 [UninstallDelete]
 ; Web view data of older builds lived next to the app.
 Type: filesandordirs; Name: "{app}\voxcord-app.exe.WebView2"
 
 [Code]
+// True for a silent self-update that was started from the Voxcord window.
+function OpenAppAfterUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:openapp|0}') = '1');
+end;
+
 // Before files are replaced on an update: stop the background service and a running Voxcord
 // session (its DLL is loaded by Discord), so no file is locked.
 function PrepareToInstall(var NeedsRestart: Boolean): String;

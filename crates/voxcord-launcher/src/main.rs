@@ -158,6 +158,9 @@ enum PluginAction {
     List {
         #[arg(long)]
         plugins_dir: Option<PathBuf>,
+        /// Machine-readable output (used by the Voxcord app).
+        #[arg(long)]
+        json: bool,
     },
     /// Enable a plugin by ID in `config.toml` (and live over IPC if running).
     Enable { id: String },
@@ -168,9 +171,16 @@ enum PluginAction {
 #[derive(Subcommand)]
 enum ThemeAction {
     /// List available Voxcord TOML themes from ./themes and your user themes directory.
-    List,
+    List {
+        /// Machine-readable output (used by the Voxcord app).
+        #[arg(long)]
+        json: bool,
+    },
     /// Select the active theme ID in `config.toml`.
     Use { id: String },
+    /// Switch the theme (`none` = Discord's stock colors). A running Voxcord restarts Discord
+    /// to apply it; otherwise it takes effect on the next start.
+    Set { id: String },
     /// Apply a Mana TOML theme (macOS isolated APFS clone or Windows in-memory patch; never modifies original Discord).
     Apply {
         /// Theme ID or path to a `.toml` file (defaults to `active_theme` in `config.toml`).
@@ -361,7 +371,7 @@ async fn main() -> Result<()> {
             action,
             plugins_dir,
         } => cmd_plugins(&paths, action, plugins_dir).await,
-        Commands::Themes { action } => cmd_themes(&paths, action),
+        Commands::Themes { action } => cmd_themes(&paths, action).await,
         Commands::Run {
             channel,
             port,
@@ -855,10 +865,29 @@ async fn cmd_plugins(
     let mut cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
     match action.unwrap_or(PluginAction::List {
         plugins_dir: fallback_dir,
+        json: false,
     }) {
-        PluginAction::List { plugins_dir } => {
+        PluginAction::List { plugins_dir, json } => {
             let pdirs = resolve_plugin_dirs(paths, plugins_dir);
             let discovered = discover_all_plugins(&pdirs);
+            if json {
+                let list: Vec<Value> = discovered
+                    .iter()
+                    .filter_map(|res| res.as_ref().ok())
+                    .map(|pkg| {
+                        json!({
+                            "id": pkg.manifest.id,
+                            "name": pkg.manifest.name,
+                            "version": pkg.manifest.version,
+                            "description": pkg.manifest.description,
+                            "enabled": cfg.is_plugin_enabled(&pkg.manifest.id),
+                            "capabilities": pkg.manifest.capabilities,
+                        })
+                    })
+                    .collect();
+                println!("{}", Value::Array(list));
+                return Ok(());
+            }
             if discovered.is_empty() {
                 println!("No plugins found in {}", display_dirs(&pdirs));
                 return Ok(());
@@ -919,11 +948,18 @@ async fn cmd_plugins(
     Ok(())
 }
 
-fn cmd_themes(paths: &VoxcordPaths, action: ThemeAction) -> Result<()> {
+async fn cmd_themes(paths: &VoxcordPaths, action: ThemeAction) -> Result<()> {
     match action {
-        ThemeAction::List => {
+        ThemeAction::List { json } => {
             let cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
             let themes = discover_themes(&resolve_theme_dirs(paths));
+            if json {
+                println!(
+                    "{}",
+                    json!({ "active": cfg.active_theme, "themes": themes })
+                );
+                return Ok(());
+            }
             if themes.is_empty() {
                 println!("No themes found.");
                 return Ok(());
@@ -943,6 +979,32 @@ fn cmd_themes(paths: &VoxcordPaths, action: ThemeAction) -> Result<()> {
                     t.token_count,
                     t.path.display()
                 );
+            }
+        }
+        ThemeAction::Set { id } => {
+            let mut cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
+            let theme_id = if id == "none" {
+                None
+            } else {
+                let themes = discover_themes(&resolve_theme_dirs(paths));
+                let found = themes.iter().find(|t| t.id == id).with_context(|| {
+                    format!("theme '{id}' not found (run `voxcord themes list`)")
+                })?;
+                Some(found.id.clone())
+            };
+            if matches!(session_state(paths), SessionState::Running(_)) {
+                // The running engine applies it (macOS: rebuilds its copy) and restarts Discord.
+                let client = IpcClient::from_token_file(&paths.ipc_token)
+                    .context("failed to reach the running Voxcord session")?;
+                match &theme_id {
+                    Some(tid) => client.call("themes.apply", json!({ "id": tid })).await?,
+                    None => client.call("themes.reset", Value::Null).await?,
+                };
+                println!("[OK] Theme switched; Discord restarts with it.");
+            } else {
+                cfg.active_theme = theme_id;
+                cfg.save_atomic(&paths.config_file)?;
+                println!("[OK] Theme saved; it is used the next time Discord starts with Voxcord.");
             }
         }
         ThemeAction::Use { id } => {

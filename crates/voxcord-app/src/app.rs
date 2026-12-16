@@ -12,6 +12,8 @@ use wry::{WebContext, WebView, WebViewBuilder};
 
 use crate::engine;
 use crate::patch;
+use crate::settings;
+use crate::update;
 
 const UI_HTML: &str = include_str!("ui.html");
 const LOGO_SVG: &str = include_str!("../../../assets/icon.svg");
@@ -96,13 +98,62 @@ fn handle_page_message(proxy: &EventLoopProxy<UserEvent>, body: &str) {
         return;
     };
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
-    let purge = msg.get("purge").and_then(Value::as_bool).unwrap_or(false);
+    let flag = |name: &str| msg.get(name).and_then(Value::as_bool).unwrap_or(false);
+    let purge = flag("purge");
+    let text = |name: &str| {
+        msg.get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
     match msg.get("cmd").and_then(Value::as_str).unwrap_or("") {
         "snapshot" => spawn_reply(proxy, id, || Ok(snapshot())),
         "patch" => spawn_reply(proxy, id, || patch_discord().map(|()| json!({}))),
         "repair" => spawn_reply(proxy, id, || repair().map(|()| json!({}))),
         "remove" => spawn_reply(proxy, id, move || remove(purge)),
         "openDiscord" => spawn_reply(proxy, id, || open_discord().map(|()| json!({}))),
+        "plugins" => spawn_reply(proxy, id, || {
+            cli_json(&["plugins", "list", "--json"]).ok_or_else(|| "could not list plugins".into())
+        }),
+        "setPlugin" => {
+            let (plugin, enabled) = (text("plugin"), flag("enabled"));
+            spawn_reply(proxy, id, move || {
+                cli_ok(&[
+                    "plugins",
+                    if enabled { "enable" } else { "disable" },
+                    &plugin,
+                ])
+            });
+        }
+        "themes" => spawn_reply(proxy, id, || {
+            cli_json(&["themes", "list", "--json"]).ok_or_else(|| "could not list themes".into())
+        }),
+        "setTheme" => {
+            let theme = text("theme");
+            spawn_reply(proxy, id, move || cli_ok(&["themes", "set", &theme]));
+        }
+        "checkUpdate" => spawn_reply(proxy, id, || {
+            update::find_update().map(|r| r.map(|r| r.to_json()).unwrap_or(Value::Null))
+        }),
+        "installUpdate" => {
+            let p = proxy.clone();
+            spawn_reply(proxy, id, move || {
+                let release = update::find_update()?.ok_or("Voxcord is already up to date")?;
+                update::install(&release, true)?;
+                // macOS: restart the background service from the new app (Windows: the installer
+                // does it), then leave — the updated app opens by itself.
+                #[cfg(target_os = "macos")]
+                let _ = patch::restart_if_installed();
+                let _ = p.send_event(UserEvent::Exit);
+                Ok(json!({ "version": release.version }))
+            });
+        }
+        "setAutoUpdate" => {
+            let on = flag("on");
+            spawn_reply(proxy, id, move || {
+                settings::set_auto_update(on).map(|()| json!({ "autoUpdate": on }))
+            });
+        }
         "openLogs" => {
             if let Some(dir) = engine::logs_dir() {
                 let _ = fs::create_dir_all(&dir);
@@ -158,6 +209,8 @@ fn snapshot() -> Value {
         "agentError": agent_error,
         "agentBlocked": agent_blocked,
         "integration": integration,
+        "autoUpdate": settings::auto_update(),
+        "updateSupported": update::supported(),
     })
 }
 

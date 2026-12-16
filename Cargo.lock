@@ -3191,6 +3191,7 @@ version = "0.1.0"
 dependencies = [
  "directories",
  "png",
+ "ring",
  "serde_json",
  "sysinfo",
  "tao",

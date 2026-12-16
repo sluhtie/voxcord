@@ -20,6 +20,10 @@ mod app;
 mod engine;
 #[cfg(any(target_os = "macos", windows))]
 mod patch;
+#[cfg(any(target_os = "macos", windows))]
+mod settings;
+#[cfg(any(target_os = "macos", windows))]
+mod update;
 
 #[cfg(any(target_os = "macos", windows))]
 fn main() {

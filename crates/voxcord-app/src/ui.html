@@ -54,6 +54,59 @@
   main::-webkit-scrollbar { width: 8px; }
   main::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 8px; }
   footer { flex-shrink: 0; }
+  main { margin-top: 18px; }
+  .tabs {
+    display: flex; gap: 4px; margin-top: 20px; padding: 4px; flex-shrink: 0;
+    background: rgba(255, 255, 255, 0.04); border: 1px solid var(--card-border); border-radius: 12px;
+  }
+  .tabs button { flex: 1; height: 34px; font-size: 13.5px; font-weight: 600; color: var(--sub); background: transparent; border-radius: 9px; }
+  .tabs button:hover { color: var(--text); }
+  .tabs button.active { color: var(--text); background: rgba(255, 255, 255, 0.09); }
+  .tab { display: flex; flex-direction: column; gap: 16px; flex: 1; min-height: 0; }
+  .list { display: flex; flex-direction: column; gap: 10px; }
+  .item {
+    display: flex; align-items: center; gap: 14px;
+    background: var(--card); border: 1px solid var(--card-border); border-radius: 14px; padding: 14px 16px;
+  }
+  .item.current { border-color: rgba(60, 207, 145, 0.35); }
+  .item .info { flex: 1; min-width: 0; }
+  .item h4 { margin: 0; font-size: 14.5px; font-weight: 650; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .item .ver { font-size: 12px; color: var(--faint); font-weight: 500; }
+  .item p { margin: 4px 0 0; font-size: 13px; line-height: 1.45; color: var(--sub); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip {
+    font-size: 10.5px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase;
+    color: var(--faint); background: rgba(255, 255, 255, 0.05); border-radius: 6px; padding: 2px 7px;
+  }
+  .switch { width: 42px; height: 24px; border-radius: 999px; background: rgba(255, 255, 255, 0.16); position: relative; flex-shrink: 0; padding: 0; }
+  .switch::after {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+    border-radius: 50%; background: white; transition: transform 0.15s;
+  }
+  .switch.on { background: var(--ok); }
+  .switch.on::after { transform: translateX(18px); }
+  .swatches { display: flex; gap: 5px; margin-top: 8px; }
+  .swatch { width: 16px; height: 16px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.22); }
+  .tag-active {
+    font-size: 10.5px; font-weight: 700; color: var(--ok); background: rgba(60, 207, 145, 0.12);
+    padding: 2px 7px; border-radius: 6px; text-transform: uppercase; letter-spacing: 0.02em;
+  }
+  .small-btn {
+    height: 32px; padding: 0 14px; font-size: 13px; font-weight: 600; flex-shrink: 0;
+    color: var(--text); background: rgba(255, 255, 255, 0.07); border: 1px solid var(--card-border); border-radius: 9px;
+  }
+  .small-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.11); }
+  .small-btn.accent { border: none; background: linear-gradient(120deg, var(--indigo), var(--violet) 60%, var(--fuchsia)); }
+  .note { font-size: 12.5px; color: var(--faint); line-height: 1.5; margin: 0; }
+  .update {
+    display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--sub);
+    background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 10px 12px 10px 14px;
+  }
+  .update.avail { border-color: rgba(139, 92, 246, 0.45); background: rgba(139, 92, 246, 0.10); color: var(--text); }
+  .update span.t { flex: 1; min-width: 0; }
+  .update a { color: var(--sub); cursor: pointer; text-decoration: none; font-weight: 600; }
+  .update a:hover { color: var(--text); }
+  .toggle-row { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--sub); }
 
   .hero { display: flex; gap: 14px; align-items: flex-start; }
   .badge {
@@ -168,7 +221,14 @@
     <div class="spacer"></div>
   </header>
 
+  <nav class="tabs">
+    <button data-tab="home" class="active">Home</button>
+    <button data-tab="plugins">Plugins</button>
+    <button data-tab="themes">Themes</button>
+  </nav>
+
   <main>
+   <div class="tab" id="tab-home">
     <div class="hero">
       <div class="badge" id="badge"></div>
       <div>
@@ -193,6 +253,16 @@
     <div class="hint" id="hint" hidden></div>
     <div class="error" id="error" hidden></div>
 
+    <div class="update" id="update" hidden>
+      <span class="t" id="update-text"></span>
+      <button class="small-btn accent" id="update-btn" hidden>Update now</button>
+      <a id="update-check">Check now</a>
+    </div>
+    <div class="toggle-row" id="auto-row" hidden>
+      <button class="switch" id="auto-switch" aria-label="Install updates automatically"></button>
+      <span>Install updates automatically</span>
+    </div>
+
     <div class="grow"></div>
 
     <div class="actions">
@@ -202,6 +272,17 @@
         <button class="secondary danger-text" id="b-remove">Remove</button>
       </div>
     </div>
+   </div>
+
+   <div class="tab" id="tab-plugins" hidden>
+    <p class="note">Plugins are off until you turn them on. Changes apply right away, also while Discord is running.</p>
+    <div class="list" id="plugin-list"><p class="note">Loading…</p></div>
+   </div>
+
+   <div class="tab" id="tab-themes" hidden>
+    <p class="note" id="theme-note">Pick a color theme for Discord.</p>
+    <div class="list" id="theme-list"><p class="note">Loading…</p></div>
+   </div>
   </main>
 
   <footer>
@@ -380,8 +461,10 @@ async function refresh() {
   if (r.ok) {
     snap = r.result;
     if (snap.running && action === "open") action = null;
+    if (!updateChecked && snap.updateSupported) { updateChecked = true; checkUpdate(); }
   }
   render();
+  renderUpdate();
 }
 
 async function run(name, cmd, args) {
@@ -440,6 +523,127 @@ function confirmModal({ title, text, ok, danger, check, noCancel }) {
 
 $("b-repair").onclick = doRepair;
 $("b-remove").onclick = doRemove;
+// ---- Tabs ----
+let tab = "home";
+document.querySelectorAll(".tabs button").forEach((b) => {
+  b.onclick = () => {
+    tab = b.dataset.tab;
+    document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x === b));
+    ["home", "plugins", "themes"].forEach((t) => { $("tab-" + t).hidden = t !== tab; });
+    if (tab === "plugins") loadPlugins();
+    if (tab === "themes") loadThemes();
+  };
+});
+
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// ---- Plugins ----
+async function loadPlugins() {
+  const r = await call("plugins");
+  const list = $("plugin-list");
+  if (!r.ok) { list.innerHTML = '<p class="note">' + esc(r.error) + "</p>"; return; }
+  list.innerHTML = "";
+  for (const p of r.result) {
+    const el = document.createElement("div");
+    el.className = "item";
+    el.innerHTML =
+      '<div class="info"><h4>' + esc(p.name) + ' <span class="ver">v' + esc(p.version) + "</span></h4>" +
+      "<p>" + esc(p.description) + "</p>" +
+      '<div class="chips">' + (p.capabilities || []).map((c) => '<span class="chip">' + esc(c) + "</span>").join("") + "</div></div>" +
+      '<button class="switch' + (p.enabled ? " on" : "") + '" aria-label="Toggle ' + esc(p.name) + '"></button>';
+    el.querySelector(".switch").onclick = async (e) => {
+      e.currentTarget.disabled = true;
+      const res = await call("setPlugin", { plugin: p.id, enabled: !p.enabled });
+      if (!res.ok) { lastError = res.error; render(); }
+      loadPlugins();
+    };
+    list.appendChild(el);
+  }
+}
+
+// ---- Themes ----
+async function loadThemes() {
+  const r = await call("themes");
+  const list = $("theme-list");
+  if (!r.ok) { list.innerHTML = '<p class="note">' + esc(r.error) + "</p>"; return; }
+  const running = !!(snap && snap.running);
+  $("theme-note").textContent = running
+    ? "Pick a color theme for Discord. Discord restarts once to apply it."
+    : "Pick a color theme for Discord. It is used the next time Discord starts.";
+  const active = r.result.active || null;
+  const entries = [{ id: "none", name: "Discord default", description: "Discord's own colors.", preview_colors: [] }]
+    .concat(r.result.themes || []);
+  list.innerHTML = "";
+  for (const t of entries) {
+    const isActive = (t.id === "none" && !active) || t.id === active;
+    const el = document.createElement("div");
+    el.className = "item" + (isActive ? " current" : "");
+    el.innerHTML =
+      '<div class="info"><h4>' + esc(t.name) + (t.version ? ' <span class="ver">v' + esc(t.version) + "</span>" : "") +
+      (isActive ? ' <span class="tag-active">Active</span>' : "") + "</h4>" +
+      "<p>" + esc(t.description) + "</p>" +
+      ((t.preview_colors || []).length
+        ? '<div class="swatches">' + t.preview_colors.map((c) => '<span class="swatch" style="background:' + esc(c) + '"></span>').join("") + "</div>"
+        : "") + "</div>" +
+      (isActive ? "" : '<button class="small-btn">Use</button>');
+    const btn = el.querySelector(".small-btn");
+    if (btn) {
+      btn.onclick = async () => {
+        if (running) {
+          const ok = await confirmModal({ title: "Apply " + t.name + "?", text: "Discord restarts once to apply the theme.", ok: "Apply" });
+          if (!ok) return;
+        }
+        btn.disabled = true; btn.textContent = "Applying…";
+        const res = await call("setTheme", { theme: t.id });
+        if (!res.ok) { lastError = res.error; render(); }
+        loadThemes();
+      };
+    }
+    list.appendChild(el);
+  }
+}
+
+// ---- Updates ----
+let updateInfo;          // undefined: not checked yet, null: up to date, {version, url}: available
+let updateError = null;
+let updateChecked = false;
+async function checkUpdate() {
+  if (!snap || !snap.updateSupported) return;
+  updateError = null; $("update-text").textContent = "Checking for updates…";
+  const r = await call("checkUpdate");
+  if (r.ok) updateInfo = r.result; else updateError = r.error;
+  renderUpdate();
+}
+function renderUpdate() {
+  const supported = !!(snap && snap.updateSupported);
+  $("update").hidden = !supported;
+  $("auto-row").hidden = !supported;
+  if (!supported) return;
+  const avail = updateInfo && updateInfo.version;
+  $("update").classList.toggle("avail", !!avail);
+  $("update-text").textContent = action === "update" ? "Installing the update… Voxcord restarts by itself."
+    : avail ? "Voxcord " + updateInfo.version + " is available."
+    : updateError ? "Could not check for updates."
+    : updateInfo === null ? "Voxcord v{{VERSION}} is up to date." : "Checking for updates…";
+  $("update-btn").hidden = !avail || action === "update";
+  $("update-check").hidden = !!avail || action === "update";
+  $("auto-switch").classList.toggle("on", !!snap.autoUpdate);
+}
+$("update-check").onclick = checkUpdate;
+$("update-btn").onclick = async () => {
+  if (snap && snap.running) {
+    const ok = await confirmModal({ title: "Update Voxcord now?", text: "Discord closes during the update. Start it again afterwards as usual.", ok: "Update now" });
+    if (!ok) return;
+  }
+  action = "update"; renderUpdate(); render();
+  const r = await call("installUpdate");
+  if (!r.ok) { action = null; lastError = r.error; render(); renderUpdate(); }
+};
+$("auto-switch").onclick = async () => {
+  await call("setAutoUpdate", { on: !(snap && snap.autoUpdate) });
+  await refresh();
+};
+
 $("l-logs").onclick = () => fire("openLogs");
 $("l-repo").onclick = () => fire("openRepo");
 document.addEventListener("contextmenu", (e) => e.preventDefault());

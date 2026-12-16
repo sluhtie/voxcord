@@ -29,6 +29,7 @@ use crate::patch::AGENT_PORT;
 
 const LOG: &str = "agent.log";
 const POLL: Duration = Duration::from_millis(1500);
+const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub fn run() {
     // Single instance: the control port can only be bound once.
@@ -58,6 +59,8 @@ pub fn run() {
     let mut blocked_exe: Option<PathBuf> = load_blocked_exe();
     // Quick exits in a row of Discords we started (crash guard).
     let mut quick_exits = 0u32;
+    // Self-update: first check shortly after login, then every few hours.
+    let mut next_update_check = Instant::now() + Duration::from_secs(120);
 
     loop {
         // An engine we started: wait while it starts/runs; learn how it ended.
@@ -91,6 +94,13 @@ pub fn run() {
                     }
                 }
                 Err(_) => engine = None,
+            }
+        }
+
+        if Instant::now() >= next_update_check && engine.is_none() {
+            next_update_check = Instant::now() + UPDATE_INTERVAL;
+            if !dry_run {
+                maybe_self_update();
             }
         }
 
@@ -143,6 +153,28 @@ pub fn run() {
             }
         }
         thread::sleep(POLL);
+    }
+}
+
+/// Installs a newer Voxcord when automatic updates are on and Discord is not running with
+/// Voxcord (never interrupts a session).
+fn maybe_self_update() {
+    if !crate::settings::auto_update() || !crate::update::supported() || engine::session_running() {
+        return;
+    }
+    match crate::update::find_update() {
+        Ok(Some(release)) => match crate::update::install(&release, false) {
+            Ok(()) => {
+                log_line(LOG, &format!("updated to Voxcord {}", release.version));
+                // macOS: the bundle was replaced in place; exit non-zero so launchd restarts the
+                // service from the new version. Windows: the installer stops and restarts us.
+                #[cfg(target_os = "macos")]
+                std::process::exit(1);
+            }
+            Err(err) => log_line(LOG, &format!("update to {} failed: {err}", release.version)),
+        },
+        Ok(None) => {}
+        Err(err) => log_line(LOG, &format!("update check failed: {err}")),
     }
 }
 

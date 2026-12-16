@@ -60,7 +60,11 @@ With **Discord Phoenix**, Discord is replacing Electron, the Chromium DOM, CSS, 
    - **Windows:** if SmartScreen appears, click **More info → Run anyway**.
 3. Open **Voxcord** and click **Patch Discord** (one time). Voxcord creates a certificate on your computer and asks your OS to trust it for your user account (macOS asks for your password or Touch ID; Windows shows a security warning you confirm). The certificate is unique to your computer and never leaves it. You can close the Voxcord app afterwards.
 4. **Start Discord as usual** — from the Dock, the Start menu, Discord's own autostart, or after a Discord update. Voxcord is active automatically.
-5. In Discord, open **Settings** and scroll down the sidebar to the **Voxcord** section (**Voxcord**, **Plugins**, **Themes**). All plugins start **off** — turn on the ones you want under **Plugins**. Applying a theme under **Themes** restarts Discord with the new colors.
+5. In Discord, open **Settings** and scroll down the sidebar to the **Voxcord** section (**Voxcord**, **Plugins**, **Themes**). All plugins start **off** — turn on the ones you want under **Plugins**. Applying a theme under **Themes** restarts Discord with the new colors. The same **Plugins** and **Themes** settings are also in the Voxcord app itself, so they stay available even when a brand-new Discord version doesn't show the Voxcord section yet.
+
+**Updates**
+
+Voxcord keeps itself up to date. Its background service checks GitHub Releases every few hours and installs a newer version automatically while Discord isn't running through Voxcord. The installer is verified against the release's `SHA256SUMS.txt` before it runs. You can turn this off on the app's **Home** tab (**Install updates automatically**), which also shows when an update is available and lets you install it right away. When Discord updates itself, Voxcord adapts on the next start. If Voxcord doesn't support that Discord version yet, Discord still starts with Voxcord's privacy features and plugins (the app then shows *Voxcord is active (limited)*) until a Voxcord update arrives.
 
 **How it works**
 
