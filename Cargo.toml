@@ -10,6 +10,7 @@ members = [
     "crates/voxcord-launcher",
     "crates/voxcord-mock-discord",
     "crates/voxcord-win-native",
+    "crates/voxcord-app",
 ]
 
 [workspace.package]

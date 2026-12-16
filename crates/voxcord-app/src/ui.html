@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Voxcord</title>
+<style>
+  :root {
+    --bg: #0b0d14;
+    --card: rgba(255, 255, 255, 0.035);
+    --card-border: rgba(255, 255, 255, 0.07);
+    --text: #eef0f7;
+    --sub: #a3a9bd;
+    --faint: #6d7489;
+    --ok: #3ccf91;
+    --warn: #f5b84d;
+    --err: #ff6b6b;
+    --indigo: #6366f1;
+    --violet: #8b5cf6;
+    --fuchsia: #d946ef;
+    --ember: #ff6b4a;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", Inter, Roboto, sans-serif;
+    background:
+      radial-gradient(120% 70% at 0% 0%, rgba(99, 102, 241, 0.16), transparent 60%),
+      radial-gradient(90% 60% at 100% 0%, rgba(255, 107, 74, 0.10), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    -webkit-user-select: none; user-select: none; cursor: default;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  .app { height: 100%; display: flex; flex-direction: column; padding: 26px 26px 18px; }
+
+  header { display: flex; align-items: center; gap: 12px; }
+  header .logo { width: 44px; height: 44px; flex-shrink: 0; }
+  header .logo svg { width: 100%; height: 100%; display: block; }
+  header h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+  .pill {
+    font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
+    color: #c4b5fd; background: rgba(139, 92, 246, 0.16); border: 1px solid rgba(139, 92, 246, 0.3);
+  }
+  header .spacer { flex: 1; }
+
+  main { flex: 1; display: flex; flex-direction: column; gap: 16px; margin-top: 26px; min-height: 0; }
+
+  .hero { display: flex; gap: 14px; align-items: flex-start; }
+  .badge {
+    width: 44px; height: 44px; border-radius: 14px; flex-shrink: 0;
+    display: grid; place-items: center;
+    background: rgba(255, 255, 255, 0.05); border: 1px solid var(--card-border);
+  }
+  .badge svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .badge.ok { color: var(--ok); background: rgba(60, 207, 145, 0.10); border-color: rgba(60, 207, 145, 0.25); }
+  .badge.warn { color: var(--warn); background: rgba(245, 184, 77, 0.10); border-color: rgba(245, 184, 77, 0.25); }
+  .badge.err { color: var(--err); background: rgba(255, 107, 107, 0.10); border-color: rgba(255, 107, 107, 0.25); }
+  .badge.live { color: #c4b5fd; background: rgba(139, 92, 246, 0.14); border-color: rgba(139, 92, 246, 0.3); }
+  .hero h2 { margin: 2px 0 6px; font-size: 19px; font-weight: 650; letter-spacing: -0.01em; }
+  .hero p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--sub); }
+
+  .checklist { background: var(--card); border: 1px solid var(--card-border); border-radius: 14px; padding: 4px 16px; }
+  .check { display: flex; align-items: center; gap: 12px; padding: 12px 0; font-size: 14px; }
+  .check + .check { border-top: 1px solid rgba(255, 255, 255, 0.05); }
+  .dot {
+    width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center;
+    border: 1.5px solid rgba(255, 255, 255, 0.2);
+  }
+  .dot svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; display: none; }
+  .check.done .dot { background: var(--ok); border-color: var(--ok); color: #07140e; }
+  .check.done .dot svg { display: block; }
+  .check.todo .dot { border-color: var(--warn); }
+  .check.bad .dot { border-color: var(--err); }
+  .check .label { flex: 1; }
+  .check .meta { color: var(--faint); font-size: 12.5px; }
+
+  .kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .kpi { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 12px 12px 11px; min-width: 0; }
+  .kpi .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .kpi .l { font-size: 11.5px; color: var(--faint); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .hint {
+    font-size: 13px; line-height: 1.5; color: var(--sub);
+    background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(99, 102, 241, 0.2);
+    border-radius: 12px; padding: 11px 14px;
+  }
+  .hint b { color: var(--text); font-weight: 600; }
+  .error {
+    font-size: 13px; line-height: 1.5; color: #ffc9c9; word-break: break-word;
+    background: rgba(255, 107, 107, 0.08); border: 1px solid rgba(255, 107, 107, 0.25);
+    border-radius: 12px; padding: 11px 14px;
+  }
+
+  .grow { flex: 1; }
+  .actions { display: flex; flex-direction: column; gap: 10px; }
+  button {
+    font: inherit; border: none; cursor: pointer; border-radius: 12px;
+    transition: filter 0.15s, transform 0.05s, background 0.15s, opacity 0.15s;
+  }
+  button:active { transform: translateY(1px); }
+  button:disabled { cursor: default; opacity: 0.6; transform: none; }
+  .primary {
+    height: 48px; font-size: 15px; font-weight: 650; color: white;
+    background: linear-gradient(120deg, var(--indigo), var(--violet) 45%, var(--fuchsia) 75%, var(--ember));
+    box-shadow: 0 8px 24px -10px rgba(139, 92, 246, 0.7);
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+  }
+  .primary:hover:not(:disabled) { filter: brightness(1.08); }
+  .secondary {
+    height: 44px; font-size: 14px; font-weight: 600; color: var(--text);
+    background: rgba(255, 255, 255, 0.06); border: 1px solid var(--card-border);
+  }
+  .secondary:hover:not(:disabled) { background: rgba(255, 255, 255, 0.09); }
+  .spinner {
+    width: 16px; height: 16px; border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.35); border-top-color: white;
+    animation: spin 0.8s linear infinite; display: none;
+  }
+  .busy .spinner { display: block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin-top: 16px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 12.5px; color: var(--faint);
+  }
+  footer .links { display: flex; gap: 16px; }
+  footer a { color: var(--sub); text-decoration: none; cursor: pointer; }
+  footer a:hover { color: var(--text); }
+
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(5, 6, 10, 0.7); backdrop-filter: blur(6px);
+    display: none; align-items: center; justify-content: center; padding: 24px; z-index: 10;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    width: 100%; max-width: 380px; background: #141826; border: 1px solid var(--card-border);
+    border-radius: 16px; padding: 20px; box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.8);
+  }
+  .modal h3 { margin: 0 0 8px; font-size: 17px; }
+  .modal p { margin: 0 0 16px; font-size: 14px; line-height: 1.5; color: var(--sub); }
+  .modal label { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; color: var(--sub); margin: -4px 0 16px; cursor: pointer; }
+  .modal .row { display: flex; gap: 10px; }
+  .modal .row button { flex: 1; height: 42px; }
+  .danger { color: white; font-weight: 650; background: #d64545; }
+  .danger:hover:not(:disabled) { filter: brightness(1.1); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="logo">{{LOGO}}</div>
+    <h1>Voxcord</h1>
+    <span class="pill">Beta</span>
+    <div class="spacer"></div>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div class="badge" id="badge"></div>
+      <div>
+        <h2 id="title">Checking your setup…</h2>
+        <p id="desc">One moment.</p>
+      </div>
+    </div>
+
+    <div class="checklist">
+      <div class="check" id="c-discord"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Discord installed</div><div class="meta" id="m-discord"></div></div>
+      <div class="check" id="c-cert"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">One-time setup</div><div class="meta" id="m-cert"></div></div>
+      <div class="check" id="c-run"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Voxcord running</div><div class="meta" id="m-run"></div></div>
+    </div>
+
+    <div class="kpis" id="kpis" hidden>
+      <div class="kpi"><div class="v" id="k-notrack">0</div><div class="l">Trackers blocked</div></div>
+      <div class="kpi"><div class="v" id="k-events">0</div><div class="l">Live events</div></div>
+      <div class="kpi"><div class="v" id="k-msgs">0</div><div class="l">Cached messages</div></div>
+    </div>
+
+    <div class="hint" id="hint" hidden></div>
+    <div class="error" id="error" hidden></div>
+
+    <div class="grow"></div>
+
+    <div class="actions">
+      <button class="primary" id="primary"><span class="spinner"></span><span id="primary-label">Please wait…</span></button>
+      <button class="secondary" id="secondary" hidden></button>
+    </div>
+  </main>
+
+  <footer>
+    <span>v{{VERSION}} Beta</span>
+    <div class="links">
+      <a id="l-logs">Logs</a>
+      <a id="l-repo">GitHub</a>
+      <a id="l-uninstall">Uninstall</a>
+    </div>
+  </footer>
+</div>
+
+<div class="modal-bg" id="modal-bg">
+  <div class="modal">
+    <h3 id="modal-title"></h3>
+    <p id="modal-text"></p>
+    <label id="modal-check-wrap" hidden><input type="checkbox" id="modal-check" /> <span id="modal-check-label"></span></label>
+    <div class="row">
+      <button class="secondary" id="modal-cancel">Cancel</button>
+      <button class="primary" id="modal-ok"></button>
+    </div>
+  </div>
+</div>
+
+<script>
+const ICONS = {
+  ok: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  warn: '<svg viewBox="0 0 24 24"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9"/></svg>',
+  err: '<svg viewBox="0 0 24 24"><path d="M15 9l-6 6M9 9l6 6"/><circle cx="12" cy="12" r="9"/></svg>',
+  live: '<svg viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z"/></svg>',
+  wait: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+};
+
+let nextId = 1;
+const pending = new Map();
+let snap = null;          // last snapshot from the app
+let action = null;        // "setup" | "start" | "stop" | "uninstall" while a click is being handled
+let lastError = null;
+
+window.voxcord = {
+  receive(msg) {
+    const done = pending.get(msg.id);
+    if (done) { pending.delete(msg.id); done(msg); }
+  },
+};
+
+function call(cmd, args = {}) {
+  return new Promise((resolve) => {
+    const id = nextId++;
+    pending.set(id, resolve);
+    window.ipc.postMessage(JSON.stringify({ id, cmd, ...args }));
+  });
+}
+function fire(cmd) { window.ipc.postMessage(JSON.stringify({ cmd })); }
+
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => (typeof n === "number" ? n.toLocaleString("en-US") : "0");
+
+function setCheck(id, state, meta) {
+  const el = $(id);
+  el.className = "check " + state;
+  $("m-" + id.slice(2)).textContent = meta || "";
+}
+
+function render() {
+  const s = snap || {};
+  const d = s.doctor || {};
+  const running = d.session && d.session.state === "running";
+  const starting = !running && (s.starting || action === "start");
+  const discord = d.discord;
+  const trusted = d.ca && d.ca.trusted;
+
+  setCheck("c-discord", discord ? "done" : (snap ? "bad" : ""), discord ? "v" + discord.version : "");
+  setCheck("c-cert", trusted ? "done" : (discord ? "todo" : ""), trusted ? "Done" : "");
+  setCheck("c-run", running ? "done" : "", running ? "Active" : (starting ? "Starting…" : ""));
+
+  let badge = "wait", title, desc, primary = null, secondary = null, hint = "";
+  if (s.error) {
+    badge = "err"; title = "Something is wrong"; desc = s.error;
+  } else if (!snap) {
+    title = "Checking your setup…"; desc = "One moment.";
+  } else if (!discord) {
+    badge = "warn"; title = "Discord not found";
+    desc = "Install the Discord desktop app, open it once and sign in. Then come back here.";
+    primary = { label: "Check again", run: refresh };
+  } else if (!trusted) {
+    badge = "warn"; title = "One-time setup";
+    desc = "Voxcord runs a small helper on your computer so plugins and privacy features work inside Discord. Your system has to trust its certificate once. It is created on this computer and never leaves it.";
+    primary = { label: "Set up Voxcord", busy: action === "setup", run: setup };
+    hint = "Your system asks you to confirm this step (password or Touch ID on macOS, a security prompt on Windows).";
+  } else if (running) {
+    badge = "live"; title = "Voxcord is running";
+    desc = "Discord runs with Voxcord. You can close this window. Voxcord keeps running in the " + (d.platform === "macos" ? "menu bar." : "system tray.");
+    primary = { label: "Stop Voxcord", busy: action === "stop", run: stop, secondaryStyle: true };
+    hint = "Plugins and themes: open Discord, go to <b>Settings</b> and scroll down to <b>Voxcord</b>.";
+  } else if (starting) {
+    title = "Starting Discord…";
+    desc = "The first start takes a little longer while Voxcord prepares Discord.";
+    primary = { label: "Starting…", busy: true, run: null };
+  } else {
+    badge = "ok"; title = "Ready";
+    desc = "Start Discord with Voxcord. From now on, open Discord through Voxcord to use your plugins and themes.";
+    primary = { label: "Start Discord with Voxcord", busy: false, run: start };
+  }
+
+  $("badge").className = "badge " + badge;
+  $("badge").innerHTML = ICONS[badge];
+  $("title").textContent = title;
+  $("desc").textContent = desc;
+
+  const k = s.status && s.status.metrics;
+  $("kpis").hidden = !running;
+  if (running && k) {
+    $("k-notrack").textContent = fmt(k.notrack_blocked);
+    $("k-events").textContent = fmt(k.gateway_events_seen);
+    $("k-msgs").textContent = fmt(s.status.state && s.status.state.messages);
+  }
+
+  $("hint").hidden = !hint;
+  $("hint").innerHTML = hint;
+  $("error").hidden = !lastError;
+  $("error").textContent = lastError || "";
+
+  const btn = $("primary");
+  btn.hidden = !primary;
+  if (primary) {
+    $("primary-label").textContent = primary.label;
+    btn.className = primary.secondaryStyle ? "secondary" : "primary";
+    btn.classList.toggle("busy", !!primary.busy);
+    btn.disabled = !!primary.busy || !primary.run;
+    btn.onclick = primary.run;
+  }
+  $("secondary").hidden = !secondary;
+}
+
+async function refresh() {
+  const r = await call("snapshot");
+  if (r.ok) {
+    snap = r.result;
+    const exit = snap.engineExit;
+    if (exit && exit.error) lastError = exit.error;
+  }
+  render();
+}
+
+async function setup() {
+  action = "setup"; lastError = null; render();
+  const r = await call("setup");
+  action = null;
+  if (!r.ok) lastError = r.error;
+  await refresh();
+}
+
+async function start() {
+  if (snap && snap.doctor && snap.doctor.discord_running) {
+    const ok = await confirmModal({
+      title: "Restart Discord?",
+      text: "Discord is already open. Voxcord closes it and starts it again with Voxcord.",
+      ok: "Restart Discord",
+    });
+    if (!ok) return;
+    return doStart(true);
+  }
+  return doStart(false);
+}
+
+async function doStart(quitRunning) {
+  action = "start"; lastError = null; render();
+  const r = await call("start", { quitRunning });
+  action = null;
+  if (!r.ok) lastError = r.error;
+  await refresh();
+}
+
+async function stop() {
+  action = "stop"; render();
+  const r = await call("stop");
+  action = null;
+  if (!r.ok) lastError = r.error;
+  await refresh();
+}
+
+async function uninstall() {
+  const res = await confirmModal({
+    title: "Uninstall Voxcord?",
+    text: "This stops Voxcord, removes the certificate trust and Voxcord's copy of Discord. Your normal Discord is not affected. Afterwards you can delete the Voxcord app.",
+    ok: "Uninstall",
+    danger: true,
+    check: "Also delete my Voxcord settings (plugins, theme choice)",
+  });
+  if (!res) return;
+  action = "uninstall"; render();
+  const r = await call("uninstall", { purge: res.checked });
+  action = null;
+  lastError = r.ok ? null : r.error;
+  await refresh();
+  if (r.ok) {
+    await confirmModal({ title: "Voxcord was uninstalled", text: "You can now delete the Voxcord app.", ok: "Quit", noCancel: true });
+    fire("quit");
+  }
+}
+
+function confirmModal({ title, text, ok, danger, check, noCancel }) {
+  return new Promise((resolve) => {
+    $("modal-title").textContent = title;
+    $("modal-text").textContent = text;
+    $("modal-ok").textContent = ok;
+    $("modal-ok").className = danger ? "danger" : "primary";
+    $("modal-check-wrap").hidden = !check;
+    $("modal-check").checked = false;
+    $("modal-check-label").textContent = check || "";
+    $("modal-cancel").hidden = !!noCancel;
+    $("modal-bg").classList.add("open");
+    const close = (value) => { $("modal-bg").classList.remove("open"); resolve(value); };
+    $("modal-ok").onclick = () => close(check ? { checked: $("modal-check").checked } : true);
+    $("modal-cancel").onclick = () => close(false);
+  });
+}
+
+$("l-logs").onclick = () => fire("openLogs");
+$("l-repo").onclick = () => fire("openRepo");
+$("l-uninstall").onclick = uninstall;
+document.addEventListener("contextmenu", (e) => e.preventDefault());
+
+render();
+refresh();
+setInterval(() => { if (!action) refresh(); }, 2000);
+</script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 //! Voxcord CLI & zero-patch launcher for Discord Phoenix (macOS & Windows).
 
+mod discord_proc;
 mod discovery;
 #[cfg(target_os = "macos")]
 mod macos_native;
@@ -107,6 +108,17 @@ enum Commands {
         /// Override path to the Discord Phoenix executable.
         #[arg(long)]
         phoenix_bin: Option<PathBuf>,
+        /// Quit an already running Discord first (Discord allows only one instance).
+        #[arg(long)]
+        quit_running_discord: bool,
+    },
+    /// Stop a running Voxcord session (quits the Discord it started).
+    Stop,
+    /// Remove Voxcord's system changes: certificate trust and its copy of Discord.
+    Uninstall {
+        /// Also delete all Voxcord settings and data (config, certificates, caches).
+        #[arg(long)]
+        purge: bool,
     },
 }
 
@@ -354,7 +366,11 @@ async fn main() -> Result<()> {
             disable_notrack,
             themed,
             phoenix_bin,
+            quit_running_discord,
         } => {
+            if quit_running_discord && !no_launch {
+                discord_proc::quit_all()?;
+            }
             cmd_run(
                 &paths,
                 RunOptions {
@@ -369,7 +385,61 @@ async fn main() -> Result<()> {
             )
             .await
         }
+        Commands::Stop => cmd_stop(&paths).await,
+        Commands::Uninstall { purge } => cmd_uninstall(&paths, purge).await,
     }
+}
+
+/// Asks a running session to stop gracefully and waits until its IPC endpoint is gone.
+async fn cmd_stop(paths: &VoxcordPaths) -> Result<()> {
+    if !matches!(session_state(paths), SessionState::Running(_)) {
+        println!("Voxcord is not running.");
+        return Ok(());
+    }
+    let client = IpcClient::from_token_file(&paths.ipc_token)
+        .context("failed to read the running session's ipc.token")?;
+    client.call("voxcord.shutdown", Value::Null).await?;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        if !matches!(session_state(paths), SessionState::Running(_)) {
+            println!("[OK] Voxcord stopped.");
+            return Ok(());
+        }
+    }
+    anyhow::bail!("Voxcord did not stop within 10 seconds")
+}
+
+/// Undoes Voxcord's system changes. The original Discord installation was never modified, so
+/// there is nothing to restore there.
+async fn cmd_uninstall(paths: &VoxcordPaths, purge: bool) -> Result<()> {
+    cmd_stop(paths).await?;
+    if paths.ca_cert.is_file() {
+        let ca = LocalCa::from_pem_files(&paths.ca_cert, &paths.ca_key)
+            .context("failed to read the local Voxcord CA")?;
+        if trust::is_trusted(&paths.ca_cert, ca.cert_der().as_ref()).unwrap_or(false) {
+            trust::uninstall(&paths.ca_cert, ca.cert_der().as_ref())?;
+            println!("[OK] Removed the certificate trust.");
+        }
+    }
+    if paths.themed_clone_dir.exists() {
+        fs::remove_dir_all(&paths.themed_clone_dir)
+            .context("failed to remove Voxcord's copy of Discord")?;
+        println!("[OK] Removed Voxcord's copy of Discord.");
+    }
+    if purge {
+        for dir in [Some(paths.data_dir.as_path()), paths.config_file.parent()]
+            .into_iter()
+            .flatten()
+        {
+            if dir.exists() {
+                fs::remove_dir_all(dir)
+                    .with_context(|| format!("failed to remove {}", dir.display()))?;
+            }
+        }
+        println!("[OK] Deleted all Voxcord settings and data.");
+    }
+    println!("Voxcord's system changes are removed. You can now delete the Voxcord app.");
+    Ok(())
 }
 
 /// Built-in plugins: an explicit `--plugins-dir`, else the ones shipped with an installed Voxcord,
@@ -549,6 +619,8 @@ fn cmd_doctor_json(paths: &VoxcordPaths, channel: &str) -> Result<()> {
             "discord": discord,
             "ca": { "exists": ca_exists, "trusted": ca_trusted },
             "session": { "state": session, "ipc_port": port },
+            // Only meaningful while no Voxcord session runs (a session's own Discord counts too).
+            "discord_running": discord_proc::is_running(),
             "data_dir": paths.data_dir,
         })
     );

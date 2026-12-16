@@ -5,8 +5,8 @@
 //! certificate?" security warning. Voxcord never edits a trust store silently and never touches
 //! the machine-wide store.
 
+use crate::discord_proc::hidden_command as command;
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
@@ -29,7 +29,7 @@ pub fn is_trusted(ca_pem: &Path, cert_der: &[u8]) -> Result<bool> {
     #[cfg(target_os = "macos")]
     {
         let _ = cert_der;
-        let status = Command::new("/usr/bin/security")
+        let status = command("/usr/bin/security")
             .args(["verify-cert", "-L", "-q", "-c"])
             .arg(ca_pem)
             .status()
@@ -39,7 +39,7 @@ pub fn is_trusted(ca_pem: &Path, cert_der: &[u8]) -> Result<bool> {
     #[cfg(windows)]
     {
         let _ = ca_pem;
-        let status = Command::new("certutil")
+        let status = command("certutil")
             .args(["-user", "-verifystore", "Root", &sha1_thumbprint(cert_der)])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -59,7 +59,7 @@ pub fn install(ca_pem: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let keychain = login_keychain()?;
-        let status = Command::new("/usr/bin/security")
+        let status = command("/usr/bin/security")
             .args(["add-trusted-cert", "-r", "trustRoot", "-k"])
             .arg(&keychain)
             .arg(ca_pem)
@@ -72,7 +72,7 @@ pub fn install(ca_pem: &Path) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        let status = Command::new("certutil")
+        let status = command("certutil")
             .args(["-user", "-addstore", "Root"])
             .arg(ca_pem)
             .status()
@@ -95,14 +95,14 @@ pub fn uninstall(ca_pem: &Path, cert_der: &[u8]) -> Result<()> {
     {
         let _ = cert_der;
         // Trust settings first (asks for the password), then the certificate from the keychain.
-        let _ = Command::new("/usr/bin/security")
+        let _ = command("/usr/bin/security")
             .arg("remove-trusted-cert")
             .arg(ca_pem)
             .status();
         let keychain = login_keychain()?;
         // Several copies can exist after a CA was regenerated; delete until none is left.
         for _ in 0..16 {
-            let status = Command::new("/usr/bin/security")
+            let status = command("/usr/bin/security")
                 .args(["delete-certificate", "-c", CA_COMMON_NAME])
                 .arg(&keychain)
                 .stdout(std::process::Stdio::null())
@@ -118,7 +118,7 @@ pub fn uninstall(ca_pem: &Path, cert_der: &[u8]) -> Result<()> {
     #[cfg(windows)]
     {
         let _ = ca_pem;
-        let status = Command::new("certutil")
+        let status = command("certutil")
             .args(["-user", "-delstore", "Root", &sha1_thumbprint(cert_der)])
             .status()
             .context("failed to run `certutil -delstore`")?;

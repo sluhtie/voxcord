@@ -1,0 +1,25 @@
+[package]
+name = "voxcord-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Voxcord desktop app: one-click setup and launch of Discord with Voxcord"
+
+[[bin]]
+name = "voxcord-app"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+# The app (window, tray, web UI) exists for macOS and Windows; other platforms build a stub that
+# points to the `voxcord` CLI, so the workspace still builds everywhere without GTK/WebKit.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+png = "0.18"
+tao = "0.38"
+tray-icon = "0.28"
+wry = "0.58"
