@@ -42,6 +42,10 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --bin voxcord
 
+      - name: Build Windows native settings DLL
+        if: matrix.os == 'windows-latest'
+        run: cargo build --release --locked -p voxcord-win-native
+
       - name: Package release archive (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
@@ -57,6 +61,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path "dist/${{ matrix.asset }}" | Out-Null
           Copy-Item "target/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}/"
+          Copy-Item "target/release/voxcord_win_native.dll" "dist/${{ matrix.asset }}/"
           Copy-Item -Recurse plugins, themes, LICENSE, README.md "dist/${{ matrix.asset }}/"
           Compress-Archive -Path "dist/${{ matrix.asset }}" -DestinationPath "${{ matrix.asset }}.zip"
 

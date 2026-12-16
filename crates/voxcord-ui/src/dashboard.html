@@ -118,6 +118,7 @@
     --dc-header-divider: rgba(255,255,255,0.022);
   }
   body.embedded {
+    color-scheme: dark;
     background: var(--dc-bg);
     color: var(--dc-text-2);
     font-family: "gg sans", "ABC Ginto Normal", "Noto Sans", -apple-system,
@@ -411,8 +412,11 @@ function voxcordSetTab(tab) {
 window.voxcordSetTab = voxcordSetTab;
 
 function voxcordClose() {
-  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.voxcordClose)
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.voxcordClose) {
     window.webkit.messageHandlers.voxcordClose.postMessage(1);
+  } else if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+    window.chrome.webview.postMessage("close");
+  }
 }
 window.voxcordClose = voxcordClose;
 

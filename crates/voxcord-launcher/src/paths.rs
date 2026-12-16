@@ -16,6 +16,7 @@ pub struct VoxcordPaths {
     pub state_db: PathBuf,
     pub boot_lock: PathBuf,
     pub ipc_token: PathBuf,
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub themed_clone_dir: PathBuf,
 }
 

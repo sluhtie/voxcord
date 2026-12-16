@@ -9,6 +9,7 @@ members = [
     "crates/voxcord-ui",
     "crates/voxcord-launcher",
     "crates/voxcord-mock-discord",
+    "crates/voxcord-win-native",
 ]
 
 [workspace.package]
@@ -57,3 +58,4 @@ voxcord-net = { path = "crates/voxcord-net" }
 voxcord-js = { path = "crates/voxcord-js" }
 voxcord-theme = { path = "crates/voxcord-theme" }
 voxcord-ui = { path = "crates/voxcord-ui" }
+voxcord-win-native = { path = "crates/voxcord-win-native" }

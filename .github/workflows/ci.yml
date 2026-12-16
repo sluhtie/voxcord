@@ -57,6 +57,10 @@ jobs:
       - name: Run workspace unit and end-to-end mock-Discord tests
         run: cargo test --workspace --locked
 
+      - name: Build Windows native settings DLL
+        if: matrix.os == 'windows-latest'
+        run: cargo build --locked -p voxcord-win-native
+
       - name: Smoke-test voxcord CLI doctor, plugins, and theme validator
         run: |
           cargo run --bin voxcord -- plugins

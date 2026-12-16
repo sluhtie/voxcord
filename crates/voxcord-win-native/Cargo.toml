@@ -1,0 +1,40 @@
+[package]
+name = "voxcord-win-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Windows x64 native in-memory theme patcher, GPUI sidebar hook, WebView2 settings panel, and suspended-process DLL loader for Discord Phoenix"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Intentionally does NOT inherit `[workspace.lints]` `unsafe_code = "forbid"`:
+# unsafe Win32 FFI, detour patching, and COM interop are isolated exclusively inside this crate.
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+voxcord-theme.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

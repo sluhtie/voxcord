@@ -29,3 +29,6 @@ voxcord-net.workspace = true
 voxcord-state.workspace = true
 voxcord-theme.workspace = true
 voxcord-ui.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+voxcord-win-native.workspace = true
