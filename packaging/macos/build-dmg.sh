@@ -30,12 +30,26 @@ if [[ -n "${MACOS_SIGN_P12:-}" ]]; then
   KEYCHAIN_PW="$(/usr/bin/openssl rand -hex 16)"
   rm -f "$KEYCHAIN"
   security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
-  trap 'security delete-keychain "$KEYCHAIN" 2>/dev/null || true' EXIT
+  # Put it on the search list for this build (codesign looks identities up there), restore after.
+  OLD_KEYCHAINS=()
+  while IFS= read -r kc; do
+    kc="${kc//\"/}"; kc="${kc#"${kc%%[![:space:]]*}"}"
+    [[ -n "$kc" ]] && OLD_KEYCHAINS+=("$kc")
+  done < <(security list-keychains -d user)
+  cleanup_keychain() {
+    security list-keychains -d user -s ${OLD_KEYCHAINS[@]+"${OLD_KEYCHAINS[@]}"} || true
+    security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+  }
+  trap cleanup_keychain EXIT
+  security list-keychains -d user -s "$KEYCHAIN" ${OLD_KEYCHAINS[@]+"${OLD_KEYCHAINS[@]}"}
   security set-keychain-settings "$KEYCHAIN"
   security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
-  security import "$MACOS_SIGN_P12" -k "$KEYCHAIN" -P "${MACOS_SIGN_P12_PASSWORD:-}" -T /usr/bin/codesign >/dev/null
+  security import "$MACOS_SIGN_P12" -k "$KEYCHAIN" -f pkcs12 -P "${MACOS_SIGN_P12_PASSWORD:-}" -T /usr/bin/codesign
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PW" "$KEYCHAIN" >/dev/null
-  IDENTITY="${MACOS_SIGN_IDENTITY:-Voxcord Self-Signed Code Signing}"
+  security find-identity "$KEYCHAIN"
+  # Sign by SHA-1 hash: the self-signed certificate is not "trusted", so name lookups can fail.
+  IDENTITY="${MACOS_SIGN_IDENTITY:-$(security find-identity "$KEYCHAIN" | awk '/"Voxcord Self-Signed Code Signing"/ { print $2; exit }')}"
+  [[ -n "$IDENTITY" ]] || { echo "Voxcord signing identity not found in $MACOS_SIGN_P12" >&2; exit 1; }
   KEYCHAIN_ARGS=(--keychain "$KEYCHAIN")
 fi
 
