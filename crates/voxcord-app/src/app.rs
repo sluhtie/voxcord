@@ -36,7 +36,7 @@ pub fn run() {
     let (rgba, width, height) = decode_icon();
     let window = WindowBuilder::new()
         .with_title("Voxcord")
-        .with_inner_size(LogicalSize::new(480.0, 700.0))
+        .with_inner_size(LogicalSize::new(480.0, 660.0))
         .with_min_inner_size(LogicalSize::new(420.0, 520.0))
         .with_window_icon(WindowIcon::from_rgba(rgba, width, height).ok())
         .build(&event_loop)

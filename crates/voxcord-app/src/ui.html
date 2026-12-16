@@ -155,7 +155,7 @@
   }
 
   .grow { flex: 1; }
-  .actions { display: flex; flex-direction: column; gap: 10px; }
+  .actions { display: flex; flex-direction: column; gap: 10px; flex-shrink: 0; margin-top: 14px; }
   button {
     font: inherit; border: none; cursor: pointer; border-radius: 12px;
     transition: filter 0.15s, transform 0.05s, background 0.15s, opacity 0.15s;
@@ -265,13 +265,6 @@
 
     <div class="grow"></div>
 
-    <div class="actions">
-      <button class="primary" id="primary"><span class="spinner"></span><span id="primary-label">Please wait…</span></button>
-      <div class="row2" id="row2" hidden>
-        <button class="secondary" id="b-repair">Repair</button>
-        <button class="secondary danger-text" id="b-remove">Remove</button>
-      </div>
-    </div>
    </div>
 
    <div class="tab" id="tab-plugins" hidden>
@@ -284,6 +277,14 @@
     <div class="list" id="theme-list"><p class="note">Loading…</p></div>
    </div>
   </main>
+
+  <div class="actions" id="home-actions">
+    <button class="primary" id="primary"><span class="spinner"></span><span id="primary-label">Please wait…</span></button>
+    <div class="row2" id="row2" hidden>
+      <button class="secondary" id="b-repair">Repair</button>
+      <button class="secondary danger-text" id="b-remove">Remove</button>
+    </div>
+  </div>
 
   <footer>
     <span>v{{VERSION}} Beta</span>
@@ -435,6 +436,10 @@ function render() {
     hint = (d.platform === "macos")
       ? "Waiting for macOS: enter your password to remove the certificate."
       : "Waiting for Windows: confirm removing the certificate with <b>Yes</b>. The dialog may be behind other windows.";
+  } else if (action === "patch" || action === "repair") {
+    hint = (d.platform === "macos")
+      ? "Waiting for macOS: enter your password or use Touch ID to trust Voxcord's certificate."
+      : "Waiting for Windows: confirm the certificate dialog with <b>Yes</b>. It may be behind other windows; check the taskbar.";
   }
   $("hint").hidden = !hint;
   $("hint").innerHTML = hint;
@@ -530,6 +535,8 @@ document.querySelectorAll(".tabs button").forEach((b) => {
     tab = b.dataset.tab;
     document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x === b));
     ["home", "plugins", "themes"].forEach((t) => { $("tab-" + t).hidden = t !== tab; });
+    $("home-actions").hidden = tab !== "home";
+    document.querySelector("main").scrollTop = 0;
     if (tab === "plugins") loadPlugins();
     if (tab === "themes") loadThemes();
   };
