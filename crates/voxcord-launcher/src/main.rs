@@ -207,11 +207,10 @@ impl IpcHandler for LauncherIpcHandler {
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| (-32602, "missing bool param 'enabled'".into()))?;
-                let updated = self.runtime.set_plugin_enabled(id, enabled);
-                if updated {
-                    Ok(json!({ "id": id, "enabled": enabled }))
-                } else {
-                    Err((-32004, format!("plugin '{id}' is not loaded")))
+                match self.runtime.try_set_plugin_enabled(id, enabled) {
+                    Ok(true) => Ok(json!({ "id": id, "enabled": enabled })),
+                    Ok(false) => Err((-32004, format!("plugin '{id}' is not loaded"))),
+                    Err(e) => Err((-32000, format!("plugin '{id}' failed to start: {e}"))),
                 }
             }
             "state.stats" => Ok(json!(self.state.stats())),
@@ -363,6 +362,88 @@ fn resolve_theme_dirs(paths: &VoxcordPaths) -> Vec<PathBuf> {
     dirs
 }
 
+/// Whether a Voxcord session is running, judged by its IPC endpoint actually accepting
+/// connections — `ipc.token` alone is not enough: a hard-killed process leaves it behind.
+enum SessionState {
+    NotRunning,
+    Running(u16),
+    Stale(u16),
+}
+
+impl SessionState {
+    fn describe(&self) -> String {
+        match self {
+            SessionState::NotRunning => "not running".to_string(),
+            SessionState::Running(port) => format!("active session (IPC on 127.0.0.1:{port})"),
+            SessionState::Stale(port) => format!(
+                "stale session file — nothing listens on 127.0.0.1:{port} (Voxcord was killed); not running"
+            ),
+        }
+    }
+}
+
+fn session_state(paths: &VoxcordPaths) -> SessionState {
+    let Ok(raw) = fs::read_to_string(&paths.ipc_token) else {
+        return SessionState::NotRunning;
+    };
+    let Ok(token) = serde_json::from_str::<voxcord_core::IpcTokenFile>(&raw) else {
+        return SessionState::NotRunning;
+    };
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], token.port));
+    match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(400)) {
+        Ok(_) => SessionState::Running(token.port),
+        Err(_) => SessionState::Stale(token.port),
+    }
+}
+
+/// Resolves when Voxcord is asked to stop: Ctrl+C everywhere, plus SIGTERM on Unix and
+/// Ctrl+Break / console-window close / logoff / shutdown on Windows — so closing the console is a
+/// clean stop (Discord quit, ports freed, `ipc.token` removed) instead of a hard kill.
+async fn shutdown_signal() {
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        match (
+            windows::ctrl_break(),
+            windows::ctrl_close(),
+            windows::ctrl_logoff(),
+            windows::ctrl_shutdown(),
+        ) {
+            (Ok(mut brk), Ok(mut close), Ok(mut logoff), Ok(mut shutdown)) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = brk.recv() => {}
+                    _ = close.recv() => {}
+                    _ = logoff.recv() => {}
+                    _ = shutdown.recv() => {}
+                }
+            }
+            _ => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 fn cmd_doctor(paths: &VoxcordPaths, channel: &str, plugins_dir: Option<PathBuf>) -> Result<()> {
     let cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
     println!("Voxcord Doctor v{}", env!("CARGO_PKG_VERSION"));
@@ -387,14 +468,7 @@ fn cmd_doctor(paths: &VoxcordPaths, channel: &str, plugins_dir: Option<PathBuf>)
             "not initialized — run `voxcord ca init`"
         }
     );
-    println!(
-        "IPC token  : {}",
-        if paths.ipc_token.exists() {
-            "active session detected"
-        } else {
-            "not running"
-        }
-    );
+    println!("IPC token  : {}", session_state(paths).describe());
 
     match discover_phoenix(channel) {
         Some(inst) => {
@@ -442,6 +516,11 @@ fn cmd_doctor(paths: &VoxcordPaths, channel: &str, plugins_dir: Option<PathBuf>)
 }
 
 async fn cmd_status(paths: &VoxcordPaths) -> Result<()> {
+    if let SessionState::Stale(port) = session_state(paths) {
+        anyhow::bail!(
+            "Voxcord is not running (stale session file from a process that was killed; nothing listens on port {port}). Start it with `voxcord run`."
+        );
+    }
     let client = IpcClient::from_token_file(&paths.ipc_token)
         .context("No active Voxcord session found (missing or unreadable ipc.token)")?;
     let status = client.call("voxcord.status", Value::Null).await?;
@@ -830,6 +909,12 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
         themed,
         phoenix_bin,
     } = opts;
+    #[cfg(not(target_os = "macos"))]
+    if themed && phoenix_bin.is_none() {
+        anyhow::bail!(
+            "`--themed` (themes + the in-Discord Voxcord settings) is currently macOS-only; Windows support is in progress. Run `voxcord run` without `--themed`."
+        );
+    }
     fs::create_dir_all(&paths.data_dir)?;
     let cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
     let channel = channel_override.unwrap_or_else(|| cfg.channel.clone());
@@ -871,12 +956,15 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    match runtime.load_plugin(pkg, overrides) {
+                    // Disabled plugins are only registered: none of their code runs until enabled.
+                    let loaded = if enabled {
+                        runtime.load_plugin(pkg, overrides)
+                    } else {
+                        runtime.register_disabled_plugin(pkg, overrides)
+                    };
+                    match loaded {
                         Ok(()) => {
-                            if !enabled {
-                                runtime.set_plugin_enabled(&id, false);
-                            }
-                            tracing::info!(plugin = %name, enabled, "loaded plugin");
+                            tracing::info!(plugin = %name, %id, enabled, "loaded plugin");
                         }
                         Err(err) => {
                             tracing::warn!(plugin = %name, error = %err, "failed to load plugin")
@@ -967,7 +1055,7 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
 
     if no_launch {
         tracing::info!("running in --no-launch mode; press Ctrl+C to stop");
-        tokio::signal::ctrl_c().await?;
+        shutdown_signal().await;
     } else {
         let mut use_themed = themed;
         loop {
@@ -1027,8 +1115,8 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                     tracing::info!(?status, "Discord Phoenix exited");
                     LoopEvent::Exited
                 }
-                _ = tokio::signal::ctrl_c() => {
-                    tracing::info!("Ctrl+C received; shutting down Voxcord");
+                _ = shutdown_signal() => {
+                    tracing::info!("stop requested; shutting down Voxcord");
                     let _ = child.kill().await;
                     LoopEvent::CtrlC
                 }

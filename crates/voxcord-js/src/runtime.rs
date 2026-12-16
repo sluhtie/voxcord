@@ -75,12 +75,14 @@ enum WorkerCmd {
     LoadPlugin {
         pkg: Box<PluginPackage>,
         settings_overrides: HashMap<String, Value>,
+        /// `false` registers the plugin without running any of its code (it starts on first enable).
+        start: bool,
         reply: Sender<Result<(), RuntimeError>>,
     },
     SetPluginEnabled {
         plugin_id: String,
         enabled: bool,
-        reply: Sender<bool>,
+        reply: Sender<Result<bool, RuntimeError>>,
     },
     GatewayDispatch {
         event_name: String,
@@ -145,6 +147,10 @@ struct LoadedPluginMeta {
     enabled: bool,
     paused: bool,
     faults: VecDeque<Instant>,
+    /// Whether the plugin's `start()` has run. A plugin registered disabled has not run any code yet.
+    started: bool,
+    /// Package + settings of a not-yet-started plugin, consumed on first enable.
+    pending: Option<(Box<PluginPackage>, HashMap<String, Value>)>,
 }
 
 impl LoadedPluginMeta {
@@ -201,6 +207,25 @@ impl PluginRuntime {
         pkg: PluginPackage,
         settings_overrides: HashMap<String, Value>,
     ) -> Result<(), RuntimeError> {
+        self.send_load(pkg, settings_overrides, true)
+    }
+
+    /// Registers a plugin as disabled WITHOUT running any of its code. It is listed like any other
+    /// plugin and is only started (its `start()` executed) the first time it gets enabled.
+    pub fn register_disabled_plugin(
+        &self,
+        pkg: PluginPackage,
+        settings_overrides: HashMap<String, Value>,
+    ) -> Result<(), RuntimeError> {
+        self.send_load(pkg, settings_overrides, false)
+    }
+
+    fn send_load(
+        &self,
+        pkg: PluginPackage,
+        settings_overrides: HashMap<String, Value>,
+        start: bool,
+    ) -> Result<(), RuntimeError> {
         let (reply, rx) = mpsc::channel();
         self.tx
             .lock()
@@ -208,17 +233,28 @@ impl PluginRuntime {
             .send(WorkerCmd::LoadPlugin {
                 pkg: Box::new(pkg),
                 settings_overrides,
+                start,
                 reply,
             })
             .map_err(|_| RuntimeError::WorkerClosed)?;
         rx.recv().map_err(|_| RuntimeError::WorkerClosed)?
     }
 
-    /// Enables or disables a loaded plugin at runtime (returns `false` if unknown ID).
+    /// Enables or disables a loaded plugin at runtime (returns `false` if unknown ID or if a
+    /// never-started plugin failed to start).
     pub fn set_plugin_enabled(&self, plugin_id: &str, enabled: bool) -> bool {
+        matches!(self.try_set_plugin_enabled(plugin_id, enabled), Ok(true))
+    }
+
+    /// Like [`Self::set_plugin_enabled`], but reports a start failure of a never-started plugin
+    /// as an error. `Ok(false)` means the plugin ID is unknown.
+    pub fn try_set_plugin_enabled(
+        &self,
+        plugin_id: &str,
+        enabled: bool,
+    ) -> Result<bool, RuntimeError> {
         let (reply, rx) = mpsc::channel();
-        if self
-            .tx
+        self.tx
             .lock()
             .expect("worker tx lock")
             .send(WorkerCmd::SetPluginEnabled {
@@ -226,11 +262,8 @@ impl PluginRuntime {
                 enabled,
                 reply,
             })
-            .is_err()
-        {
-            return false;
-        }
-        rx.recv().unwrap_or(false)
+            .map_err(|_| RuntimeError::WorkerClosed)?;
+        rx.recv().map_err(|_| RuntimeError::WorkerClosed)?
     }
 
     /// Lists all loaded plugins and their current circuit-breaker status.
@@ -609,23 +642,70 @@ fn run_worker(
                 enabled,
                 reply,
             } => {
-                let mut found = false;
-                for p in &mut plugins {
-                    if p.id == plugin_id {
+                let mut out = Ok(false);
+                if let Some(p) = plugins.iter_mut().find(|p| p.id == plugin_id) {
+                    out = Ok(true);
+                    // First enable of a plugin that was registered disabled: run its start() now.
+                    if enabled && !p.started {
+                        if let Some((pkg, overrides)) = p.pending.take() {
+                            match load_plugin_in_ctx(
+                                &ctx,
+                                &watchdog,
+                                config.startup_timeout,
+                                &pkg,
+                                &overrides,
+                            ) {
+                                Ok((events, has_http_hooks)) => {
+                                    p.subscribed_gateway_events = events;
+                                    p.has_http_hooks = has_http_hooks;
+                                    p.started = true;
+                                }
+                                Err(e) => {
+                                    tracing::warn!(plugin = %p.id, error = %e, "failed to start plugin on enable");
+                                    // Keep it registered (and disabled) so a later retry is possible.
+                                    p.pending = Some((pkg, overrides));
+                                    out = Err(e);
+                                }
+                            }
+                        }
+                    }
+                    if out.is_ok() {
                         p.enabled = enabled;
                         if enabled {
                             p.paused = false;
                             p.faults.clear();
                         }
-                        found = true;
-                        break;
                     }
                 }
-                let _ = reply.send(found);
+                let _ = reply.send(out);
             }
             WorkerCmd::LoadPlugin {
                 pkg,
                 settings_overrides,
+                start: false,
+                reply,
+            } => {
+                // Registered disabled: list it, but run none of its code until it is enabled.
+                plugins.push(LoadedPluginMeta {
+                    id: pkg.manifest.id.clone(),
+                    name: pkg.manifest.name.clone(),
+                    version: pkg.manifest.version.clone(),
+                    description: pkg.manifest.description.clone(),
+                    capabilities: pkg.manifest.capabilities.iter().cloned().collect(),
+                    subscribed_gateway_events: HashSet::new(),
+                    has_http_hooks: false,
+                    enabled: false,
+                    paused: false,
+                    faults: VecDeque::new(),
+                    started: false,
+                    pending: Some((pkg, settings_overrides)),
+                });
+                let _ = reply.send(Ok(()));
+            }
+            WorkerCmd::LoadPlugin {
+                pkg,
+                settings_overrides,
+                start: true,
                 reply,
             } => {
                 let res = load_plugin_in_ctx(
@@ -650,6 +730,8 @@ fn run_worker(
                             enabled: true,
                             paused: false,
                             faults: VecDeque::new(),
+                            started: true,
+                            pending: None,
                         });
                         Ok(())
                     }
@@ -1214,6 +1296,75 @@ mod tests {
             statuses[0].paused,
             "circuit breaker should have paused plugin"
         );
+        rt.shutdown();
+    }
+
+    #[test]
+    fn disabled_plugin_runs_no_code_until_first_enable() {
+        let state = StateMirror::default();
+        let rt = PluginRuntime::spawn(state, RuntimeConfig::default()).unwrap();
+
+        // start() throws: registering it disabled must still succeed, proving no code ran.
+        let throwing = PluginPackage::from_source(
+            make_manifest("dev.voxcord.throws", &[Capability::GatewayRead]),
+            r#"
+            export default definePlugin({
+                start(ctx) { throw new Error("start ran"); },
+            });
+            "#,
+        )
+        .unwrap();
+        rt.register_disabled_plugin(throwing, HashMap::new())
+            .unwrap();
+        let listed = rt.list_plugins();
+        assert!(listed
+            .iter()
+            .any(|p| p.id == "dev.voxcord.throws" && !p.enabled));
+        // Enabling runs start() now; its failure is reported and the plugin stays disabled.
+        assert!(rt
+            .try_set_plugin_enabled("dev.voxcord.throws", true)
+            .is_err());
+        assert!(rt
+            .list_plugins()
+            .iter()
+            .any(|p| p.id == "dev.voxcord.throws" && !p.enabled));
+
+        let counter = PluginPackage::from_source(
+            make_manifest(
+                "dev.voxcord.lazy-counter",
+                &[Capability::GatewayRead, Capability::GatewayModify],
+            ),
+            r#"
+            export default definePlugin({
+                start(ctx) {
+                    let n = 0;
+                    ctx.gateway.intercept("MESSAGE_CREATE", (evt, action) => {
+                        n += 1;
+                        action.modify({ ...evt, seen_count: n });
+                    });
+                },
+            });
+            "#,
+        )
+        .unwrap();
+        rt.register_disabled_plugin(counter, HashMap::new())
+            .unwrap();
+        assert!(matches!(
+            rt.on_gateway_dispatch("MESSAGE_CREATE", &json!({"id": "1"})),
+            GatewayAction::Pass
+        ));
+        assert!(rt.set_plugin_enabled("dev.voxcord.lazy-counter", true));
+        match rt.on_gateway_dispatch("MESSAGE_CREATE", &json!({"id": "2"})) {
+            GatewayAction::Modify(d) => assert_eq!(d["seen_count"], 1),
+            other => panic!("expected Modify, got {other:?}"),
+        }
+        // Disable + re-enable must not run start() a second time (state survives).
+        assert!(rt.set_plugin_enabled("dev.voxcord.lazy-counter", false));
+        assert!(rt.set_plugin_enabled("dev.voxcord.lazy-counter", true));
+        match rt.on_gateway_dispatch("MESSAGE_CREATE", &json!({"id": "3"})) {
+            GatewayAction::Modify(d) => assert_eq!(d["seen_count"], 2),
+            other => panic!("expected Modify, got {other:?}"),
+        }
         rt.shutdown();
     }
 
