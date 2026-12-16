@@ -23,9 +23,9 @@ use voxcord_core::{start_ipc_server, IpcClient, IpcHandler, SafeModeGuard, Voxco
 use voxcord_js::{discover_plugins, PluginRuntime, RuntimeConfig};
 use voxcord_net::{start_proxy, LocalCa, NoTrackConfig, ProxyConfig, ProxyMetrics};
 use voxcord_state::{StateConfig, StateMirror};
-use voxcord_theme::{
-    discover_themes, import_css_theme, patch_mana_catalog_in_bytes, ThemeDocument,
-};
+#[cfg(target_os = "macos")]
+use voxcord_theme::patch_mana_catalog_in_bytes;
+use voxcord_theme::{discover_themes, import_css_theme, ThemeDocument};
 use voxcord_ui::{start_ui_server, UiConfig};
 
 use crate::discovery::discover_phoenix;
