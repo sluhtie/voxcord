@@ -1529,22 +1529,12 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                 let offsets = windows_native::resolve_or_scan_offsets(paths, &exe)?;
                 let dll_path = windows_native::find_native_dll()?;
 
+                let offsets_json = serde_json::to_string(&offsets)
+                    .context("failed to serialize Windows PE64 offsets")?;
                 let mut env_vars = vec![
                     ("VOXCORD_UI_URL".to_string(), ui_url_env.clone()),
-                    (
-                        "VOXCORD_PUSH_RVA".to_string(),
-                        format!("0x{:x}", offsets.push_rva),
-                    ),
+                    ("VOXCORD_WIN_OFFSETS".to_string(), offsets_json),
                 ];
-                if let Some(drop_rva) = offsets.drop_rva {
-                    env_vars.push(("VOXCORD_DROP_RVA".to_string(), format!("0x{drop_rva:x}")));
-                }
-                if let Some(cat_rva) = offsets.catalog_rva {
-                    env_vars.push(("VOXCORD_CATALOG_RVA".to_string(), format!("0x{cat_rva:x}")));
-                }
-                if let Some(cat_len) = offsets.catalog_len {
-                    env_vars.push(("VOXCORD_CATALOG_LEN".to_string(), cat_len.to_string()));
-                }
 
                 let active_theme_path = if use_themed {
                     VoxcordConfig::load_or_default(&paths.config_file)
@@ -1574,7 +1564,8 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                     proxy = %proxy_url,
                     themed = use_themed,
                     theme = ?active_theme_path,
-                    push_rva = %format!("0x{:x}", offsets.push_rva),
+                    hook_kind = offsets.hook_kind(),
+                    primary_hook_rva = %format!("0x{:x}", offsets.primary_hook_rva()),
                     "launching Discord Phoenix with Windows native DLL"
                 );
 

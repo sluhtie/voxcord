@@ -20,8 +20,12 @@ use voxcord_win_native::pe_scan::{rva_to_file_offset, scan_pe64, WinOffsets};
 use crate::discovery::discover_phoenix;
 use crate::paths::VoxcordPaths;
 
+const OFFSETS_CACHE_SCHEMA_VERSION: u32 = 2;
+
 #[derive(Debug, Serialize, Deserialize)]
 struct CachedWinOffsets {
+    #[serde(default)]
+    schema_version: u32,
     exe_path: String,
     file_size: u64,
     modified_unix_secs: u64,
@@ -52,7 +56,8 @@ pub fn resolve_or_scan_offsets(paths: &VoxcordPaths, exe: &Path) -> Result<WinOf
 
     if let Ok(raw) = fs::read_to_string(&cache_path) {
         if let Ok(cached) = serde_json::from_str::<CachedWinOffsets>(&raw) {
-            if cached.exe_path == exe_key
+            if cached.schema_version == OFFSETS_CACHE_SCHEMA_VERSION
+                && cached.exe_path == exe_key
                 && cached.file_size == file_size
                 && cached.modified_unix_secs == modified_unix_secs
             {
@@ -73,6 +78,7 @@ pub fn resolve_or_scan_offsets(paths: &VoxcordPaths, exe: &Path) -> Result<WinOf
 
     let _ = fs::create_dir_all(&paths.data_dir);
     let record = CachedWinOffsets {
+        schema_version: OFFSETS_CACHE_SCHEMA_VERSION,
         exe_path: exe_key,
         file_size,
         modified_unix_secs,

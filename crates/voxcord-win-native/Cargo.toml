@@ -20,6 +20,7 @@ serde.workspace = true
 voxcord-theme.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+serde_json.workspace = true
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
     "Win32_Foundation",

@@ -1,9 +1,9 @@
 //! Windows x64 native integration crate for Voxcord (`voxcord_win_native.dll` + `rlib`).
 //!
-//! - `pe_scan`: cross-platform dynamic PE64 scanner (zero hardcoded RVAs).
+//! - `pe_scan`: cross-platform dynamic PE64 scanner (zero hardcoded RVAs or icon IDs).
 //! - `loader`: suspended-process `LoadLibraryW` injector for `voxcord-launcher`.
 //! - `theme_patch`: in-memory `.rdata` Mana JSON catalog patcher (never touches `Discord.exe` on disk).
-//! - `sidebar_hook`: x86-64 detour on `Vec<SidebarListEntry>::push` + double-highlight collapse.
+//! - `sidebar_hook`: version-independent GPUI sidebar hook (inlined or out-of-line `Vec::push`) + double-highlight collapse.
 //! - `panel`: dedicated STA UI thread hosting Edge WebView2 inside an owned borderless `WS_POPUP`.
 
 pub mod loader;
@@ -38,20 +38,8 @@ mod dll_entry {
     };
     use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
+    use crate::pe_scan::WinOffsets;
     use crate::{log_line, panel, sidebar_hook, theme_patch};
-
-    fn parse_u64_env(name: &str) -> Option<u64> {
-        let raw = std::env::var(name).ok()?;
-        let s = raw.trim();
-        if s.is_empty() {
-            return None;
-        }
-        if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-            u64::from_str_radix(hex, 16).ok()
-        } else {
-            s.parse::<u64>().ok()
-        }
-    }
 
     unsafe fn current_exe_is_discord() -> bool {
         let mut buf = [0u16; 1024];
@@ -88,20 +76,32 @@ mod dll_entry {
             }
         }
 
+        let offsets: WinOffsets = match std::env::var("VOXCORD_WIN_OFFSETS") {
+            Ok(raw) if !raw.trim().is_empty() => match serde_json::from_str(raw.trim()) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    log_line(&format!("failed to parse VOXCORD_WIN_OFFSETS JSON: {err}"));
+                    return;
+                }
+            },
+            _ => {
+                log_line("VOXCORD_WIN_OFFSETS not set; skipping native hooks and theme patch");
+                return;
+            }
+        };
+
         // 1. In-memory Mana theme patch (before main() parses the embedded JSON catalog!).
         if let Ok(theme_path) = std::env::var("VOXCORD_THEME_PATH") {
             let trimmed = theme_path.trim();
             if !trimmed.is_empty() {
-                let catalog_rva = parse_u64_env("VOXCORD_CATALOG_RVA").unwrap_or(0);
-                let catalog_len = parse_u64_env("VOXCORD_CATALOG_LEN").map(|v| v as usize);
                 let single = std::env::var("VOXCORD_THEME_SINGLE_VARIANT")
                     .ok()
                     .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-                if catalog_rva != 0 {
+                if let Some(catalog_rva) = offsets.catalog_rva.filter(|&r| r != 0) {
                     match theme_patch::apply_in_memory_theme_patch(
                         image_base,
                         catalog_rva,
-                        catalog_len,
+                        offsets.catalog_len,
                         Path::new(trimmed),
                         !single,
                     ) {
@@ -119,19 +119,16 @@ mod dll_entry {
                         }
                     }
                 } else {
-                    log_line("VOXCORD_THEME_PATH set but VOXCORD_CATALOG_RVA missing; skipping theme patch");
+                    log_line(
+                        "VOXCORD_THEME_PATH set but catalog_rva missing; skipping theme patch",
+                    );
                 }
             }
         }
 
-        // 2. Install live `Vec<SidebarListEntry>::push` hook.
-        if let Some(push_rva) = parse_u64_env("VOXCORD_PUSH_RVA").filter(|&r| r != 0) {
-            let drop_rva = parse_u64_env("VOXCORD_DROP_RVA").filter(|&r| r != 0);
-            if let Err(err) = sidebar_hook::install_push_hook(image_base, push_rva, drop_rva) {
-                log_line(&format!("sidebar hook install failed: {err:#}"));
-            }
-        } else {
-            log_line("VOXCORD_PUSH_RVA not set; skipping sidebar hook");
+        // 2. Install live GPUI Settings sidebar hook (inlined or out-of-line).
+        if let Err(err) = sidebar_hook::install_sidebar_hook(image_base, &offsets) {
+            log_line(&format!("sidebar hook install failed: {err:#}"));
         }
     }
 
