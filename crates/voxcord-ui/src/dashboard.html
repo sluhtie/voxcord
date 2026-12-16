@@ -455,7 +455,7 @@ async function api(path, body) {
 async function applyTheme(id, name) {
   if (themeBusy) return;
   themeBusy = true;
-  showBanner(`Applying "${name || id}" (cloning & signing safely)…`, false);
+  showBanner(`Applying "${name || id}"…`, false);
   refresh();
   try {
     const res = await api("/api/themes/apply", { id, restart: true });
@@ -530,7 +530,7 @@ async function refresh() {
         card.className = "theme-card" + (isActive ? " active" : "");
         card.innerHTML = `
           <div class="theme-info">
-            <h3>${escapeHtml(t.name)} ${isActive ? '<span class="cap">Active</span>' : ''} <span class="muted">${t.token_count} tokens</span></h3>
+            <h3>${escapeHtml(t.name)} <span class="muted">${t.token_count} tokens</span></h3>
             <p>${escapeHtml(t.description || "Custom Mana theme")}</p>
             <div class="swatches">${swatches}</div>
           </div>
