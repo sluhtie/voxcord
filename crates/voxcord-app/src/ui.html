@@ -146,7 +146,10 @@
   .modal label { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; color: var(--sub); margin: -4px 0 16px; cursor: pointer; }
   .modal .row { display: flex; gap: 10px; }
   .modal .row button { flex: 1; height: 42px; }
+  .row2 { display: flex; gap: 10px; }
+  .row2 button { flex: 1; }
   .danger { color: white; font-weight: 650; background: #d64545; }
+  .secondary.danger-text { color: #ff9b9b; }
   .danger:hover:not(:disabled) { filter: brightness(1.1); }
 </style>
 </head>
@@ -170,8 +173,9 @@
 
     <div class="checklist">
       <div class="check" id="c-discord"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Discord installed</div><div class="meta" id="m-discord"></div></div>
-      <div class="check" id="c-cert"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">One-time setup</div><div class="meta" id="m-cert"></div></div>
-      <div class="check" id="c-run"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Voxcord running</div><div class="meta" id="m-run"></div></div>
+      <div class="check" id="c-patched"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Discord patched</div><div class="meta" id="m-patched"></div></div>
+      <div class="check" id="c-service"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Background service</div><div class="meta" id="m-service"></div></div>
+      <div class="check" id="c-run"><div class="dot"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div><div class="label">Active in Discord</div><div class="meta" id="m-run"></div></div>
     </div>
 
     <div class="kpis" id="kpis" hidden>
@@ -187,7 +191,10 @@
 
     <div class="actions">
       <button class="primary" id="primary"><span class="spinner"></span><span id="primary-label">Please wait…</span></button>
-      <button class="secondary" id="secondary" hidden></button>
+      <div class="row2" id="row2" hidden>
+        <button class="secondary" id="b-repair">Repair</button>
+        <button class="secondary danger-text" id="b-remove">Remove</button>
+      </div>
     </div>
   </main>
 
@@ -196,7 +203,6 @@
     <div class="links">
       <a id="l-logs">Logs</a>
       <a id="l-repo">GitHub</a>
-      <a id="l-uninstall">Uninstall</a>
     </div>
   </footer>
 </div>
@@ -220,12 +226,13 @@ const ICONS = {
   err: '<svg viewBox="0 0 24 24"><path d="M15 9l-6 6M9 9l6 6"/><circle cx="12" cy="12" r="9"/></svg>',
   live: '<svg viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z"/></svg>',
   wait: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  patch: '<svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/><path d="M12 9v6M9 12h6"/></svg>',
 };
 
 let nextId = 1;
 const pending = new Map();
-let snap = null;          // last snapshot from the app
-let action = null;        // "setup" | "start" | "stop" | "uninstall" while a click is being handled
+let snap = null;     // last snapshot from the app
+let action = null;   // "patch" | "repair" | "remove" | "open" while a click is handled
 let lastError = null;
 
 window.voxcord = {
@@ -248,24 +255,26 @@ const $ = (id) => document.getElementById(id);
 const fmt = (n) => (typeof n === "number" ? n.toLocaleString("en-US") : "0");
 
 function setCheck(id, state, meta) {
-  const el = $(id);
-  el.className = "check " + state;
+  $(id).className = "check " + state;
   $("m-" + id.slice(2)).textContent = meta || "";
 }
 
 function render() {
   const s = snap || {};
   const d = s.doctor || {};
-  const running = d.session && d.session.state === "running";
-  const starting = !running && (s.starting || action === "start");
   const discord = d.discord;
   const trusted = d.ca && d.ca.trusted;
+  const patched = !!s.patched && trusted;
+  const service = !!s.agentRunning;
+  const running = !!s.running;
+  const mac = d.platform === "macos";
 
   setCheck("c-discord", discord ? "done" : (snap ? "bad" : ""), discord ? "v" + discord.version : "");
-  setCheck("c-cert", trusted ? "done" : (discord ? "todo" : ""), trusted ? "Done" : "");
-  setCheck("c-run", running ? "done" : "", running ? "Active" : (starting ? "Starting…" : ""));
+  setCheck("c-patched", patched ? "done" : (s.patched ? "bad" : ""), patched ? "Done" : "");
+  setCheck("c-service", service ? "done" : (s.patched ? "bad" : ""), service ? "Running" : "");
+  setCheck("c-run", running ? "done" : "", running ? "Active" : (action === "open" ? "Starting…" : ""));
 
-  let badge = "wait", title, desc, primary = null, secondary = null, hint = "";
+  let badge = "wait", title, desc, primary = null, hint = "", row2 = false;
   if (s.error) {
     badge = "err"; title = "Something is wrong"; desc = s.error;
   } else if (!snap) {
@@ -274,27 +283,34 @@ function render() {
     badge = "warn"; title = "Discord not found";
     desc = "Install the Discord desktop app, open it once and sign in. Then come back here.";
     primary = { label: "Check again", run: refresh };
-  } else if (!trusted) {
-    badge = "warn"; title = "One-time setup";
-    desc = "Voxcord runs a small helper on your computer so plugins and privacy features work inside Discord. Your system has to trust its certificate once. It is created on this computer and never leaves it.";
-    primary = { label: "Set up Voxcord", busy: action === "setup", run: setup };
-    hint = "Your system asks you to confirm this step (password or Touch ID on macOS, a security prompt on Windows).";
+  } else if (!s.patched && s.locationProblem) {
+    badge = "warn"; title = "Move Voxcord first";
+    desc = s.locationProblem;
+    primary = { label: "Check again", run: refresh };
+  } else if (!s.patched) {
+    badge = "patch"; title = "Patch Discord";
+    desc = "Adds Voxcord to Discord. Afterwards you simply start Discord as usual: Voxcord is always included. Discord's own files are not changed.";
+    primary = { label: "Patch Discord", busy: action === "patch", run: doPatch };
+    hint = "Your system asks you to confirm Voxcord's certificate once (" + (mac ? "password or Touch ID" : "click Yes") + "). If Discord is open, it restarts once.";
+  } else if (!patched || !service) {
+    badge = "warn"; title = "Voxcord needs a repair";
+    desc = !trusted ? "The certificate trust is missing." : "The Voxcord background service is not running.";
+    primary = { label: "Repair", busy: action === "repair", run: doRepair };
+    row2 = true;
   } else if (running) {
-    badge = "live"; title = "Voxcord is running";
-    desc = "Discord runs with Voxcord. You can close this window. Voxcord keeps running in the " + (d.platform === "macos" ? "menu bar." : "system tray.");
-    primary = { label: "Stop Voxcord", busy: action === "stop", run: stop, secondaryStyle: true };
-    hint = "Plugins and themes: open Discord, go to <b>Settings</b> and scroll down to <b>Voxcord</b>.";
-  } else if (starting) {
-    title = "Starting Discord…";
-    desc = "The first start takes a little longer while Voxcord prepares Discord.";
-    primary = { label: "Starting…", busy: true, run: null };
+    badge = "live"; title = "Voxcord is active";
+    desc = "Discord runs with Voxcord. You can close this window.";
+    hint = "Plugins and themes: in Discord, open <b>Settings</b> and scroll down to <b>Voxcord</b>.";
+    row2 = true;
   } else {
-    badge = "ok"; title = "Ready";
-    desc = "Start Discord with Voxcord. From now on, open Discord through Voxcord to use your plugins and themes.";
-    primary = { label: "Start Discord with Voxcord", busy: false, run: start };
+    badge = "ok"; title = "Discord is patched";
+    desc = "Start Discord as usual and Voxcord is included automatically. You can close this window.";
+    primary = { label: action === "open" ? "Starting Discord…" : "Open Discord", busy: action === "open", run: doOpen };
+    row2 = true;
   }
+  if (!lastError && s.agentError && s.patched) lastError = s.agentError;
 
-  $("badge").className = "badge " + badge;
+  $("badge").className = "badge " + (badge === "patch" ? "live" : badge);
   $("badge").innerHTML = ICONS[badge];
   $("title").textContent = title;
   $("desc").textContent = desc;
@@ -316,78 +332,60 @@ function render() {
   btn.hidden = !primary;
   if (primary) {
     $("primary-label").textContent = primary.label;
-    btn.className = primary.secondaryStyle ? "secondary" : "primary";
     btn.classList.toggle("busy", !!primary.busy);
-    btn.disabled = !!primary.busy || !primary.run;
+    btn.disabled = !!primary.busy || !primary.run || !!action;
     btn.onclick = primary.run;
   }
-  $("secondary").hidden = !secondary;
+  $("row2").hidden = !row2;
+  $("b-repair").disabled = !!action;
+  $("b-remove").disabled = !!action;
+  $("b-repair").textContent = action === "repair" ? "Repairing…" : "Repair";
+  $("b-remove").textContent = action === "remove" ? "Removing…" : "Remove";
 }
 
 async function refresh() {
   const r = await call("snapshot");
   if (r.ok) {
     snap = r.result;
-    const exit = snap.engineExit;
-    if (exit && exit.error) lastError = exit.error;
+    if (snap.running && action === "open") action = null;
   }
   render();
 }
 
-async function setup() {
-  action = "setup"; lastError = null; render();
-  const r = await call("setup");
-  action = null;
-  if (!r.ok) lastError = r.error;
+async function run(name, cmd, args) {
+  action = name; lastError = null; render();
+  const r = await call(cmd, args);
+  if (name !== "open") action = null;
+  if (!r.ok) { lastError = r.error; action = null; }
   await refresh();
+  return r;
 }
 
-async function start() {
-  if (snap && snap.doctor && snap.doctor.discord_running) {
-    const ok = await confirmModal({
-      title: "Restart Discord?",
-      text: "Discord is already open. Voxcord closes it and starts it again with Voxcord.",
-      ok: "Restart Discord",
-    });
-    if (!ok) return;
-    return doStart(true);
-  }
-  return doStart(false);
+const doPatch = () => run("patch", "patch");
+const doRepair = () => run("repair", "repair");
+async function doOpen() {
+  await run("open", "openDiscord");
+  // Starting can take a little while (first start / after Discord updates); stop the spinner later.
+  setTimeout(() => { if (action === "open") { action = null; render(); } }, 45000);
 }
 
-async function doStart(quitRunning) {
-  action = "start"; lastError = null; render();
-  const r = await call("start", { quitRunning });
-  action = null;
-  if (!r.ok) lastError = r.error;
-  await refresh();
-}
-
-async function stop() {
-  action = "stop"; render();
-  const r = await call("stop");
-  action = null;
-  if (!r.ok) lastError = r.error;
-  await refresh();
-}
-
-async function uninstall() {
+async function doRemove() {
   const res = await confirmModal({
-    title: "Uninstall Voxcord?",
-    text: "This stops Voxcord, removes the certificate trust and Voxcord's copy of Discord. Your normal Discord is not affected. Afterwards you can delete the Voxcord app.",
-    ok: "Uninstall",
+    title: "Remove Voxcord from Discord?",
+    text: "Voxcord is stopped and removed: the background service, the certificate trust and Voxcord's copy of Discord. Discord is back to normal.",
+    ok: "Remove",
     danger: true,
     check: "Also delete my Voxcord settings (plugins, theme choice)",
   });
   if (!res) return;
-  action = "uninstall"; render();
-  const r = await call("uninstall", { purge: res.checked });
-  action = null;
-  lastError = r.ok ? null : r.error;
-  await refresh();
+  const r = await run("remove", "remove", { purge: res.checked });
   if (r.ok) {
-    await confirmModal({ title: "Voxcord was uninstalled", text: "You can now delete the Voxcord app.", ok: "Quit", noCancel: true });
-    fire("quit");
+    await confirmModal({
+      title: "Voxcord was removed",
+      text: "Discord is back to normal. You can now delete the Voxcord app, or open it again any time to patch Discord.",
+      ok: "Done",
+      noCancel: true,
+    });
   }
 }
 
@@ -408,14 +406,15 @@ function confirmModal({ title, text, ok, danger, check, noCancel }) {
   });
 }
 
+$("b-repair").onclick = doRepair;
+$("b-remove").onclick = doRemove;
 $("l-logs").onclick = () => fire("openLogs");
 $("l-repo").onclick = () => fire("openRepo");
-$("l-uninstall").onclick = uninstall;
 document.addEventListener("contextmenu", (e) => e.preventDefault());
 
 render();
 refresh();
-setInterval(() => { if (!action) refresh(); }, 2000);
+setInterval(() => { if (!action || action === "open") refresh(); }, 2000);
 </script>
 </body>
 </html>

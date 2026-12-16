@@ -442,23 +442,56 @@ async fn cmd_uninstall(paths: &VoxcordPaths, purge: bool) -> Result<()> {
     Ok(())
 }
 
-/// Built-in plugins: an explicit `--plugins-dir`, else the ones shipped with an installed Voxcord,
-/// else `./plugins` (dev checkout), else the user data dir.
-fn resolve_plugins_dir(paths: &VoxcordPaths, explicit: Option<PathBuf>) -> PathBuf {
+/// Plugin folders, in priority order: an explicit `--plugins-dir` alone; otherwise the built-in
+/// plugins (shipped with an installed Voxcord, or `./plugins` in a dev checkout) followed by the
+/// user's own plugins in the data dir.
+fn resolve_plugin_dirs(paths: &VoxcordPaths, explicit: Option<PathBuf>) -> Vec<PathBuf> {
     if let Some(dir) = explicit {
-        return dir;
+        return vec![dir];
     }
+    let mut dirs = Vec::new();
     if let Some(dir) = paths::bundled_resources_dir()
         .map(|r| r.join("plugins"))
         .filter(|d| d.is_dir())
     {
-        return dir;
+        dirs.push(dir);
+    } else if PathBuf::from("plugins").is_dir() {
+        dirs.push(PathBuf::from("plugins"));
     }
-    let cwd_plugins = PathBuf::from("plugins");
-    if cwd_plugins.is_dir() {
-        return cwd_plugins;
+    dirs.push(paths.plugins_dir.clone());
+    dirs
+}
+
+type DiscoveredPlugin = Result<voxcord_js::PluginPackage, (PathBuf, voxcord_js::ManifestError)>;
+
+/// Discovers plugins in all `dirs`. An ID that appears again in a later folder is skipped, so a
+/// user plugin can never shadow a built-in one.
+fn discover_all_plugins(dirs: &[PathBuf]) -> Vec<DiscoveredPlugin> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for dir in dirs {
+        for res in discover_plugins(dir) {
+            if let Ok(pkg) = &res {
+                if !seen.insert(pkg.manifest.id.clone()) {
+                    tracing::warn!(
+                        plugin = %pkg.manifest.id,
+                        dir = %dir.display(),
+                        "skipping plugin with an ID that is already loaded"
+                    );
+                    continue;
+                }
+            }
+            out.push(res);
+        }
     }
-    paths.plugins_dir.clone()
+    out
+}
+
+fn display_dirs(dirs: &[PathBuf]) -> String {
+    dirs.iter()
+        .map(|d| d.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Theme search path: shipped themes (installed app), `./themes` (dev checkout), then the user's
@@ -667,12 +700,12 @@ fn cmd_doctor(paths: &VoxcordPaths, channel: &str, plugins_dir: Option<PathBuf>)
         }
     }
 
-    let pdir = resolve_plugins_dir(paths, plugins_dir);
-    let discovered = discover_plugins(&pdir);
+    let pdirs = resolve_plugin_dirs(paths, plugins_dir);
+    let discovered = discover_all_plugins(&pdirs);
     println!(
-        "Plugins dir: {} ({} found)",
-        pdir.display(),
-        discovered.len()
+        "Plugins    : {} found in {}",
+        discovered.len(),
+        display_dirs(&pdirs)
     );
     for res in discovered {
         match res {
@@ -812,10 +845,10 @@ async fn cmd_plugins(
         plugins_dir: fallback_dir,
     }) {
         PluginAction::List { plugins_dir } => {
-            let pdir = resolve_plugins_dir(paths, plugins_dir);
-            let discovered = discover_plugins(&pdir);
+            let pdirs = resolve_plugin_dirs(paths, plugins_dir);
+            let discovered = discover_all_plugins(&pdirs);
             if discovered.is_empty() {
-                println!("No plugins found in {}", pdir.display());
+                println!("No plugins found in {}", display_dirs(&pdirs));
                 return Ok(());
             }
             for res in discovered {
@@ -1256,8 +1289,8 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
         .context("failed to start QuickJS plugin worker")?;
 
     if !safe_mode {
-        let pdir = resolve_plugins_dir(paths, plugins_dir);
-        for res in discover_plugins(&pdir) {
+        let pdirs = resolve_plugin_dirs(paths, plugins_dir);
+        for res in discover_all_plugins(&pdirs) {
             match res {
                 Ok(pkg) => {
                     let id = pkg.manifest.id.clone();

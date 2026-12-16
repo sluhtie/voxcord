@@ -1,0 +1,139 @@
+//! Shared helpers for driving the bundled `voxcord` CLI (the "engine") from the app window and
+//! from the background service.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+
+/// Never flash a console window on Windows when running the CLI or helpers.
+pub fn hidden(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+/// Directory of this executable (the CLI and the resources sit next to it).
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default()
+}
+
+/// The bundled `voxcord` CLI.
+pub fn cli_path() -> PathBuf {
+    exe_dir().join(if cfg!(windows) {
+        "voxcord.exe"
+    } else {
+        "voxcord"
+    })
+}
+
+pub fn cli() -> Command {
+    let mut cmd = Command::new(cli_path());
+    hidden(&mut cmd);
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+/// Voxcord's data dir: identical to the CLI's `VoxcordPaths` (`ProjectDirs("dev","voxcord","Voxcord")`).
+pub fn data_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("dev", "voxcord", "Voxcord")
+        .map(|p| p.data_local_dir().to_path_buf())
+}
+
+pub fn logs_dir() -> Option<PathBuf> {
+    data_dir().map(|d| d.join("logs"))
+}
+
+/// Whether a Voxcord session runs: its IPC endpoint (port from `ipc.token`) accepts connections.
+pub fn session_running() -> bool {
+    let Some(raw) = data_dir().and_then(|d| fs::read_to_string(d.join("ipc.token")).ok()) else {
+        return false;
+    };
+    let Some(port) = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("port").and_then(Value::as_u64))
+        .and_then(|p| u16::try_from(p).ok())
+    else {
+        return false;
+    };
+    TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(300),
+    )
+    .is_ok()
+}
+
+/// Starts `voxcord run --themed` in the background (Discord with Voxcord). Output goes to
+/// `<data_dir>/logs/voxcord.log`, which is overwritten on every start.
+pub fn start_engine(quit_running_discord: bool) -> Result<Child, String> {
+    let log = logs_dir()
+        .ok_or("cannot determine Voxcord's data folder")?
+        .join("voxcord.log");
+    if let Some(dir) = log.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    let out = File::create(&log).map_err(|e| format!("cannot write {}: {e}", log.display()))?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    let mut cmd = cli();
+    cmd.args(["run", "--themed"]);
+    if quit_running_discord {
+        cmd.arg("--quit-running-discord");
+    }
+    cmd.env("NO_COLOR", "1")
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err))
+        .spawn()
+        .map_err(|e| format!("could not start Voxcord: {e}"))
+}
+
+/// The most useful error line of the last engine run (`voxcord.log`), if it failed.
+pub fn last_engine_error() -> Option<String> {
+    let text = fs::read_to_string(logs_dir()?.join("voxcord.log")).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("ERROR") || l.starts_with("Error:"))
+        .or_else(|| lines.iter().rev().find(|l| !l.trim().is_empty()))
+        .map(|l| {
+            let l = l.trim();
+            l.split_once("Error:")
+                .map(|(_, rest)| rest.trim())
+                .unwrap_or(l)
+                .to_string()
+        })
+}
+
+/// Appends a timestamped line to `<data_dir>/logs/<name>`.
+pub fn log_line(name: &str, msg: &str) {
+    let Some(dir) = logs_dir() else { return };
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join(name);
+    // Keep the log small: start over once it passes 1 MiB.
+    if fs::metadata(&path)
+        .map(|m| m.len() > 1 << 20)
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_file(&path);
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "[{}] {msg}", unix_now());
+    }
+}
+
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}

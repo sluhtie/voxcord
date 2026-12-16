@@ -53,8 +53,26 @@ Name: "{autoprograms}\Voxcord"; Filename: "{app}\voxcord-app.exe"
 Name: "{autodesktop}\Voxcord"; Filename: "{app}\voxcord-app.exe"; Tasks: desktopicon
 
 [Run]
+; After an update: restart the background service (only if Discord was patched).
+Filename: "{app}\voxcord-app.exe"; Parameters: "--restart-service"; Flags: runhidden waituntilterminated
 Filename: "{app}\voxcord-app.exe"; Description: "Open Voxcord"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-; Stops a running session and removes Voxcord's certificate trust (Windows asks to confirm).
+; Removes the background service, then stops Voxcord (Discord quits) and removes the certificate
+; trust and Voxcord's data about Discord (Windows asks to confirm the certificate removal).
+Filename: "{app}\voxcord-app.exe"; Parameters: "--remove"; Flags: runhidden waituntilterminated; RunOnceId: "VoxcordRemoveService"
 Filename: "{app}\voxcord.exe"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "VoxcordUninstall"
+
+[Code]
+// Before files are replaced on an update: stop the background service and a running Voxcord
+// session (its DLL is loaded by Discord), so no file is locked.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  if FileExists(ExpandConstant('{app}\voxcord-app.exe')) then
+    Exec(ExpandConstant('{app}\voxcord-app.exe'), '--stop-service', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if FileExists(ExpandConstant('{app}\voxcord.exe')) then
+    Exec(ExpandConstant('{app}\voxcord.exe'), 'stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
+end;

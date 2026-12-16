@@ -19,7 +19,8 @@ serde_json.workspace = true
 # The app (window, tray, web UI) exists for macOS and Windows; other platforms build a stub that
 # points to the `voxcord` CLI, so the workspace still builds everywhere without GTK/WebKit.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
+directories.workspace = true
 png = "0.18"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tao = "0.38"
-tray-icon = "0.28"
 wry = "0.58"
