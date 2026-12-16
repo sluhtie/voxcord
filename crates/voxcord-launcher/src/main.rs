@@ -119,6 +119,10 @@ enum Commands {
         /// Also delete all Voxcord settings and data (config, certificates, caches).
         #[arg(long)]
         purge: bool,
+        /// Never show OS prompts (for silent uninstalls): the certificate trust entry is left
+        /// behind, but its private key is deleted, so it can no longer be used for anything.
+        #[arg(long)]
+        silent: bool,
     },
 }
 
@@ -368,12 +372,10 @@ async fn main() -> Result<()> {
             phoenix_bin,
             quit_running_discord,
         } => {
-            if quit_running_discord && !no_launch {
-                discord_proc::quit_all()?;
-            }
             cmd_run(
                 &paths,
                 RunOptions {
+                    quit_running_discord: quit_running_discord && !no_launch,
                     channel,
                     port,
                     plugins_dir,
@@ -386,7 +388,7 @@ async fn main() -> Result<()> {
             .await
         }
         Commands::Stop => cmd_stop(&paths).await,
-        Commands::Uninstall { purge } => cmd_uninstall(&paths, purge).await,
+        Commands::Uninstall { purge, silent } => cmd_uninstall(&paths, purge, silent).await,
     }
 }
 
@@ -411,15 +413,25 @@ async fn cmd_stop(paths: &VoxcordPaths) -> Result<()> {
 
 /// Undoes Voxcord's system changes. The original Discord installation was never modified, so
 /// there is nothing to restore there.
-async fn cmd_uninstall(paths: &VoxcordPaths, purge: bool) -> Result<()> {
+async fn cmd_uninstall(paths: &VoxcordPaths, purge: bool, silent: bool) -> Result<()> {
     cmd_stop(paths).await?;
     if paths.ca_cert.is_file() {
-        let ca = LocalCa::from_pem_files(&paths.ca_cert, &paths.ca_key)
-            .context("failed to read the local Voxcord CA")?;
-        if trust::is_trusted(&paths.ca_cert, ca.cert_der().as_ref()).unwrap_or(false) {
-            trust::uninstall(&paths.ca_cert, ca.cert_der().as_ref())?;
-            println!("[OK] Removed the certificate trust.");
+        if let Ok(ca) = LocalCa::from_pem_files(&paths.ca_cert, &paths.ca_key) {
+            if !silent && trust::is_trusted(&paths.ca_cert, ca.cert_der().as_ref()).unwrap_or(false)
+            {
+                match trust::uninstall(&paths.ca_cert, ca.cert_der().as_ref()) {
+                    Ok(()) => println!("[OK] Removed the certificate trust."),
+                    Err(err) => println!("[!!] Certificate trust not removed: {err:#}"),
+                }
+            }
         }
+        // Always delete the CA itself: without its private key a leftover trust entry (cancelled
+        // prompt, silent uninstall) can never be used to sign anything. A new one is created on
+        // the next patch.
+        if let Some(certs) = paths.ca_cert.parent() {
+            let _ = fs::remove_dir_all(certs);
+        }
+        println!("[OK] Deleted Voxcord's certificate and its private key.");
     }
     if paths.themed_clone_dir.exists() {
         fs::remove_dir_all(&paths.themed_clone_dir)
@@ -1034,6 +1046,8 @@ fn cmd_themes(paths: &VoxcordPaths, action: ThemeAction) -> Result<()> {
 }
 
 struct RunOptions {
+    /// Quit an already running Discord right before launching ours (after Voxcord is ready).
+    quit_running_discord: bool,
     channel: Option<String>,
     port: Option<u16>,
     plugins_dir: Option<PathBuf>,
@@ -1250,8 +1264,71 @@ fn apply_mana_theme_to_clone(
     )
 }
 
+/// Records whether the in-Discord integration (settings section, panel, themes) is active for the
+/// current launch, so the Voxcord app can explain a degraded start (`<data_dir>/integration.json`).
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+fn write_integration_status(paths: &VoxcordPaths, active: bool, reason: Option<&str>) {
+    let _ = fs::write(
+        paths.data_dir.join("integration.json"),
+        json!({ "active": active, "reason": reason }).to_string(),
+    );
+}
+
+/// macOS: prepares Voxcord's copy of Discord; `false` (with a recorded reason) if that fails.
+#[cfg(target_os = "macos")]
+fn mac_clone_ready(paths: &VoxcordPaths, channel: &str) -> bool {
+    match ensure_mac_clone(paths, channel) {
+        Ok(_) => {
+            write_integration_status(paths, true, None);
+            true
+        }
+        Err(err) => {
+            tracing::warn!(error = %format!("{err:#}"), "in-Discord integration unavailable; starting Discord with privacy features and plugins only");
+            write_integration_status(paths, false, Some(&format!("{err:#}")));
+            false
+        }
+    }
+}
+
+/// Windows: checks that Voxcord supports the installed Discord build (and that its DLL is
+/// present); `false` (with a recorded reason) otherwise.
+#[cfg(target_os = "windows")]
+fn windows_integration_ready(
+    paths: &VoxcordPaths,
+    channel: &str,
+    phoenix_bin: Option<&std::path::Path>,
+) -> bool {
+    let check = (|| -> Result<()> {
+        let exe = match phoenix_bin {
+            Some(p) => p.to_path_buf(),
+            None => {
+                discover_phoenix(channel)
+                    .with_context(|| {
+                        format!("could not find Discord Phoenix for channel '{channel}'")
+                    })?
+                    .executable
+            }
+        };
+        windows_native::resolve_or_scan_offsets(paths, &exe)?;
+        windows_native::find_native_dll()?;
+        Ok(())
+    })();
+    match check {
+        Ok(()) => {
+            write_integration_status(paths, true, None);
+            true
+        }
+        Err(err) => {
+            tracing::warn!(error = %format!("{err:#}"), "in-Discord integration unavailable; starting Discord with privacy features and plugins only");
+            write_integration_status(paths, false, Some(&format!("{err:#}")));
+            false
+        }
+    }
+}
+
 async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
     let RunOptions {
+        quit_running_discord,
         channel: channel_override,
         port: port_override,
         plugins_dir,
@@ -1409,6 +1486,7 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
         shutdown_signal().await;
     } else {
         let mut use_themed = themed;
+        let mut quit_first = quit_running_discord;
         loop {
             enum LoopEvent {
                 Exited,
@@ -1416,8 +1494,28 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                 Restart(bool),
             }
 
+            // Check that the in-Discord integration works with the installed Discord BEFORE an
+            // already running Discord is quit. If it does not (e.g. a Discord update Voxcord does
+            // not know yet), Discord still starts through Voxcord — privacy features and plugins
+            // keep working, only the in-Discord settings are unavailable.
             #[cfg(target_os = "windows")]
-            let ev = if themed {
+            let native_ok =
+                use_themed && windows_integration_ready(paths, &channel, phoenix_bin.as_deref());
+            #[cfg(target_os = "macos")]
+            let native_ok = use_themed && phoenix_bin.is_none() && mac_clone_ready(paths, &channel);
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let native_ok = {
+                let _ = use_themed;
+                false
+            };
+
+            if quit_first {
+                discord_proc::quit_all()?;
+                quit_first = false;
+            }
+
+            #[cfg(target_os = "windows")]
+            let ev = if native_ok {
                 let exe = match phoenix_bin {
                     Some(ref p) => p.clone(),
                     None => {
@@ -1561,10 +1659,7 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
             let ev = {
                 let exe = match phoenix_bin {
                     Some(ref p) => p.clone(),
-                    None if use_themed => {
-                        #[cfg(target_os = "macos")]
-                        ensure_mac_clone(paths, &channel)
-                            .context("failed to prepare Voxcord's copy of Discord")?;
+                    None if native_ok => {
                         let themed_bin = paths
                             .themed_clone_dir
                             .join("Discord.app/Contents/MacOS/Discord");
@@ -1587,14 +1682,14 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                 tracing::info!(
                     exe = %exe.display(),
                     proxy = %proxy_url,
-                    themed = use_themed,
+                    themed = native_ok,
                     "launching Discord Phoenix"
                 );
                 let mut cmd = Command::new(&exe);
                 cmd.arg(format!("--proxy-server={proxy_url}"))
                     .env("VOXCORD_UI_URL", &ui_url_env)
                     .stdin(Stdio::null());
-                if use_themed {
+                if native_ok {
                     if let Ok(rva) =
                         fs::read_to_string(paths.themed_clone_dir.join("settings_rva.txt"))
                     {

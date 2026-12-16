@@ -8,7 +8,7 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Icon as WindowIcon, WindowBuilder};
-use wry::{WebView, WebViewBuilder};
+use wry::{WebContext, WebView, WebViewBuilder};
 
 use crate::engine;
 use crate::patch;
@@ -34,8 +34,8 @@ pub fn run() {
     let (rgba, width, height) = decode_icon();
     let window = WindowBuilder::new()
         .with_title("Voxcord")
-        .with_inner_size(LogicalSize::new(480.0, 680.0))
-        .with_min_inner_size(LogicalSize::new(420.0, 600.0))
+        .with_inner_size(LogicalSize::new(480.0, 700.0))
+        .with_min_inner_size(LogicalSize::new(420.0, 520.0))
         .with_window_icon(WindowIcon::from_rgba(rgba, width, height).ok())
         .build(&event_loop)
         .expect("failed to create the Voxcord window");
@@ -44,7 +44,10 @@ pub fn run() {
         .replace("{{LOGO}}", LOGO_SVG)
         .replace("{{VERSION}}", env!("CARGO_PKG_VERSION"));
     let page_proxy = proxy.clone();
-    let webview = WebViewBuilder::new()
+    // Keep the web view's own data (WebView2 profile on Windows) in Voxcord's data folder instead
+    // of next to the executable (which is the install folder).
+    let mut web_context = WebContext::new(engine::data_dir().map(|d| d.join("webview")));
+    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_html(html)
         .with_background_color((11, 13, 20, 255))
         .with_ipc_handler(move |req| {
@@ -126,14 +129,25 @@ fn snapshot() -> Value {
     };
     let running = engine::session_running();
     let status = if running { cli_json(&["status"]) } else { None };
-    let agent_error = engine::data_dir()
-        .and_then(|d| fs::read_to_string(d.join("agent-status.json")).ok())
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| {
-            v.get("last_error")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
+    let read_json = |name: &str| {
+        engine::data_dir()
+            .and_then(|d| fs::read_to_string(d.join(name)).ok())
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    };
+    let agent_status = read_json("agent-status.json");
+    let agent_error = agent_status
+        .as_ref()
+        .and_then(|v| v.get("last_error").and_then(Value::as_str))
+        .map(str::to_string);
+    let agent_blocked = agent_status
+        .as_ref()
+        .is_some_and(|v| v.get("blocked_exe").is_some_and(|b| !b.is_null()));
+    // Whether the in-Discord settings are active for the running session.
+    let integration = if running {
+        read_json("integration.json")
+    } else {
+        None
+    };
     json!({
         "doctor": doctor,
         "patched": patch::autostart_installed(),
@@ -142,6 +156,8 @@ fn snapshot() -> Value {
         "running": running,
         "status": status,
         "agentError": agent_error,
+        "agentBlocked": agent_blocked,
+        "integration": integration,
     })
 }
 

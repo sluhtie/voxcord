@@ -5,18 +5,21 @@
 //! from the Dock / Start menu, by its own autostart or after a Discord update), the service quits
 //! it and starts it again through `voxcord run --themed`. It never touches Discord's files.
 //!
-//! Safety valves: it only acts while no Voxcord session is running, never while an engine it
-//! started is still starting, and after a failed start it leaves Discord alone until Discord is
-//! closed (no restart loops). Errors are reported to the app via `<data_dir>/agent-status.json`.
+//! Safety valves: it only acts while no Voxcord session is running and never while an engine it
+//! started is still starting. The engine checks that it supports the installed Discord before it
+//! quits a running one, and falls back to a start without the in-Discord settings. If a start
+//! still fails (or Discord exits right away twice), the service never touches that Discord
+//! executable again until Repair, a Voxcord update or a new Discord version. Problems are
+//! reported to the app via `<data_dir>/agent-status.json`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -49,28 +52,42 @@ pub fn run() {
         log_line(LOG, "cannot read the process list; service stopped");
         return;
     };
-    let mut engine: Option<Child> = None;
-    // After a failed start, leave Discord alone until it is closed (prevents restart loops).
-    let mut hands_off = false;
+    let mut engine: Option<(Child, Instant, Option<PathBuf>)> = None;
+    // A Discord executable Voxcord failed with: never interfere with it again (until Repair, a
+    // Voxcord update or a different Discord version). Survives restarts of the service.
+    let mut blocked_exe: Option<PathBuf> = load_blocked_exe();
+    // Quick exits in a row of Discords we started (crash guard).
+    let mut quick_exits = 0u32;
 
     loop {
         // An engine we started: wait while it starts/runs; learn how it ended.
-        if let Some(child) = engine.as_mut() {
+        if let Some((child, started, exe)) = engine.as_mut() {
             match child.try_wait() {
                 Ok(None) => {
                     thread::sleep(POLL);
                     continue;
                 }
                 Ok(Some(status)) => {
+                    let quick = started.elapsed() < Duration::from_secs(10);
+                    let exe = exe.take();
                     engine = None;
-                    if status.success() {
+                    if status.success() && !quick {
+                        quick_exits = 0;
                         log_line(LOG, "Discord with Voxcord exited");
                     } else {
-                        let err = engine::last_engine_error()
-                            .unwrap_or_else(|| format!("Voxcord stopped unexpectedly ({status})"));
-                        log_line(LOG, &format!("start failed: {err}"));
-                        report_error(Some(&err));
-                        hands_off = true;
+                        quick_exits += 1;
+                        let err = if status.success() {
+                            "Discord closed right after Voxcord started it".to_string()
+                        } else {
+                            engine::last_engine_error().unwrap_or_else(|| {
+                                format!("Voxcord stopped unexpectedly ({status})")
+                            })
+                        };
+                        log_line(LOG, &format!("start problem ({quick_exits}): {err}"));
+                        if !status.success() || quick_exits >= 2 {
+                            blocked_exe = exe.or_else(|| Some(PathBuf::from("*")));
+                            report(Some(&err), blocked_exe.as_deref());
+                        }
                     }
                 }
                 Err(_) => engine = None,
@@ -78,45 +95,50 @@ pub fn run() {
         }
 
         let asked = start_requested.swap(false, Ordering::SeqCst);
-        let plain = plain_discord_running(&mut sys);
-        if !plain {
-            hands_off = false;
-        }
+        let plain = plain_discord_exe(&mut sys);
+        let blocked = match (&plain, &blocked_exe) {
+            (Some(exe), Some(b)) => b == exe || b.as_os_str() == "*",
+            _ => false,
+        };
 
-        if !engine::session_running() && (asked || (plain && !hands_off)) {
+        if !engine::session_running() && (asked || (plain.is_some() && !blocked)) {
             if dry_run {
                 log_line(
                     LOG,
-                    &format!("dry run: would start Voxcord (plain Discord: {plain})"),
+                    &format!("dry run: would start Voxcord (plain Discord: {plain:?})"),
                 );
-                hands_off = true;
+                blocked_exe = plain.or_else(|| Some(PathBuf::from("*")));
                 thread::sleep(POLL);
                 continue;
             }
             match setup_complete() {
-                Ok(()) => match engine::start_engine(plain) {
+                Ok(()) => match engine::start_engine(plain.is_some()) {
                     Ok(child) => {
                         log_line(
                             LOG,
-                            if plain {
+                            if plain.is_some() {
                                 "Discord was started without Voxcord: restarting it with Voxcord"
                             } else {
                                 "starting Discord with Voxcord"
                             },
                         );
-                        report_error(None);
-                        engine = Some(child);
+                        if asked {
+                            // An explicit start clears an earlier block.
+                            blocked_exe = None;
+                        }
+                        report(None, blocked_exe.as_deref());
+                        engine = Some((child, Instant::now(), plain));
                     }
                     Err(err) => {
                         log_line(LOG, &format!("could not start: {err}"));
-                        report_error(Some(&err));
-                        hands_off = true;
+                        blocked_exe = plain.or_else(|| Some(PathBuf::from("*")));
+                        report(Some(&err), blocked_exe.as_deref());
                     }
                 },
                 Err(err) => {
                     log_line(LOG, &format!("not starting: {err}"));
-                    report_error(Some(&err));
-                    hands_off = true;
+                    blocked_exe = plain.or_else(|| Some(PathBuf::from("*")));
+                    report(Some(&err), blocked_exe.as_deref());
                 }
             }
         }
@@ -157,9 +179,9 @@ fn serve_control(listener: TcpListener, start_requested: Arc<AtomicBool>) {
     }
 }
 
-/// Whether Discord's main process runs WITHOUT Voxcord (no `--proxy-server` pointing at the
-/// local Voxcord proxy).
-fn plain_discord_running(sys: &mut System) -> bool {
+/// Executable of a Discord main process running WITHOUT Voxcord (no `--proxy-server` pointing
+/// at the local Voxcord proxy), if any.
+fn plain_discord_exe(sys: &mut System) -> Option<PathBuf> {
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
@@ -167,12 +189,13 @@ fn plain_discord_running(sys: &mut System) -> bool {
             .with_exe(UpdateKind::OnlyIfNotSet)
             .with_cmd(UpdateKind::OnlyIfNotSet),
     );
-    sys.processes().values().any(|p| {
-        p.exe().is_some_and(is_discord_main_exe)
-            && !p.cmd().iter().any(|a| {
-                a.to_string_lossy()
-                    .starts_with("--proxy-server=http://127.0.0.1")
-            })
+    sys.processes().values().find_map(|p| {
+        let exe = p.exe().filter(|e| is_discord_main_exe(e))?;
+        let ours = p.cmd().iter().any(|a| {
+            a.to_string_lossy()
+                .starts_with("--proxy-server=http://127.0.0.1")
+        });
+        (!ours).then(|| exe.to_path_buf())
     })
 }
 
@@ -211,14 +234,32 @@ fn setup_complete() -> Result<(), String> {
     }
 }
 
-/// Last problem for the app to show (`None` clears it).
-fn report_error(err: Option<&str>) {
+/// Last problem for the app to show (`None` clears it) and the blocked Discord executable.
+fn report(err: Option<&str>, blocked_exe: Option<&Path>) {
     let Some(dir) = engine::data_dir() else {
         return;
     };
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(
         dir.join("agent-status.json"),
-        json!({ "last_error": err, "at": engine::unix_now() }).to_string(),
+        json!({
+            "last_error": err,
+            "blocked_exe": blocked_exe,
+            "agent_version": env!("CARGO_PKG_VERSION"),
+            "at": engine::unix_now(),
+        })
+        .to_string(),
     );
+}
+
+/// A block recorded by this same service version (a Voxcord update retries automatically).
+fn load_blocked_exe() -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(engine::data_dir()?.join("agent-status.json")).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    if v.get("agent_version").and_then(Value::as_str) != Some(env!("CARGO_PKG_VERSION")) {
+        return None;
+    }
+    v.get("blocked_exe")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
 }

@@ -47,7 +47,13 @@
   }
   header .spacer { flex: 1; }
 
-  main { flex: 1; display: flex; flex-direction: column; gap: 16px; margin-top: 26px; min-height: 0; }
+  main {
+    flex: 1; display: flex; flex-direction: column; gap: 16px; margin-top: 26px; min-height: 0;
+    overflow-y: auto; margin-right: -8px; padding-right: 8px;
+  }
+  main::-webkit-scrollbar { width: 8px; }
+  main::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 8px; }
+  footer { flex-shrink: 0; }
 
   .hero { display: flex; gap: 14px; align-items: flex-start; }
   .badge {
@@ -252,6 +258,18 @@ function call(cmd, args = {}) {
 function fire(cmd) { window.ipc.postMessage(JSON.stringify({ cmd })); }
 
 const $ = (id) => document.getElementById(id);
+
+/// Plain-language version of an engine/service error (details stay in the logs).
+function friendly(err) {
+  const e = String(err || "");
+  if (/locate|rva|offset|prologue|catalog|unsupported/i.test(e))
+    return "Your Discord version is newer than this Voxcord supports. Discord keeps working normally; update Voxcord to use it again.";
+  if (/certificate|trust|setup is incomplete/i.test(e))
+    return "Voxcord's setup is incomplete. Click Repair.";
+  if (/could not find discord/i.test(e))
+    return "Discord was not found. Make sure the Discord desktop app is installed.";
+  return "Voxcord could not start Discord (" + e + "). Open the logs for details.";
+}
 const fmt = (n) => (typeof n === "number" ? n.toLocaleString("en-US") : "0");
 
 function setCheck(id, state, meta) {
@@ -297,10 +315,19 @@ function render() {
     desc = !trusted ? "The certificate trust is missing." : "The Voxcord background service is not running.";
     primary = { label: "Repair", busy: action === "repair", run: doRepair };
     row2 = true;
+  } else if (running && s.integration && s.integration.active === false) {
+    badge = "warn"; title = "Voxcord is active (limited)";
+    desc = "Discord runs with Voxcord's privacy features and plugins. Your Discord version is newer than this Voxcord, so the Voxcord settings inside Discord are unavailable until you update Voxcord.";
+    row2 = true;
   } else if (running) {
     badge = "live"; title = "Voxcord is active";
     desc = "Discord runs with Voxcord. You can close this window.";
     hint = "Plugins and themes: in Discord, open <b>Settings</b> and scroll down to <b>Voxcord</b>.";
+    row2 = true;
+  } else if (s.agentBlocked) {
+    badge = "warn"; title = "Voxcord is paused";
+    desc = "Voxcord could not start with your current Discord, so Discord runs normally without Voxcord for now. Try again, or click Repair.";
+    primary = { label: action === "open" ? "Starting Discord…" : "Try again", busy: action === "open", run: doOpen };
     row2 = true;
   } else {
     badge = "ok"; title = "Discord is patched";
@@ -308,7 +335,7 @@ function render() {
     primary = { label: action === "open" ? "Starting Discord…" : "Open Discord", busy: action === "open", run: doOpen };
     row2 = true;
   }
-  if (!lastError && s.agentError && s.patched) lastError = s.agentError;
+  if (!lastError && s.agentError && s.patched && !running) lastError = friendly(s.agentError);
 
   $("badge").className = "badge " + (badge === "patch" ? "live" : badge);
   $("badge").innerHTML = ICONS[badge];
@@ -323,6 +350,11 @@ function render() {
     $("k-msgs").textContent = fmt(s.status.state && s.status.state.messages);
   }
 
+  if (action === "remove") {
+    hint = (d.platform === "macos")
+      ? "Waiting for macOS: enter your password to remove the certificate."
+      : "Waiting for Windows: confirm removing the certificate with <b>Yes</b>. The dialog may be behind other windows.";
+  }
   $("hint").hidden = !hint;
   $("hint").innerHTML = hint;
   $("error").hidden = !lastError;
@@ -372,7 +404,7 @@ async function doOpen() {
 async function doRemove() {
   const res = await confirmModal({
     title: "Remove Voxcord from Discord?",
-    text: "Voxcord is stopped and removed: the background service, the certificate trust and Voxcord's copy of Discord. Discord is back to normal.",
+    text: "Voxcord is stopped and removed: the background service, the certificate trust and Voxcord's copy of Discord. Discord is back to normal. " + (snap && snap.doctor && snap.doctor.platform === "macos" ? "macOS asks for your password to remove the certificate." : "Windows asks you to confirm removing the certificate. The dialog may open behind other windows; check the taskbar."),
     ok: "Remove",
     danger: true,
     check: "Also delete my Voxcord settings (plugins, theme choice)",

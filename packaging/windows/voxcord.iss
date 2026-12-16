@@ -38,7 +38,7 @@ SolidCompression=yes
 CloseApplications=yes
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"
+Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
 [Files]
 Source: "{#SourceDir}\target\release\voxcord-app.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -61,7 +61,13 @@ Filename: "{app}\voxcord-app.exe"; Description: "Open Voxcord"; Flags: nowait po
 ; Removes the background service, then stops Voxcord (Discord quits) and removes the certificate
 ; trust and Voxcord's data about Discord (Windows asks to confirm the certificate removal).
 Filename: "{app}\voxcord-app.exe"; Parameters: "--remove"; Flags: runhidden waituntilterminated; RunOnceId: "VoxcordRemoveService"
-Filename: "{app}\voxcord.exe"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "VoxcordUninstall"
+Filename: "{app}\voxcord.exe"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "VoxcordUninstall"; Check: not UninstallSilent
+; Silent uninstall: no Windows prompt. The private key is deleted, so a leftover trust entry is inert.
+Filename: "{app}\voxcord.exe"; Parameters: "uninstall --silent"; Flags: runhidden waituntilterminated; RunOnceId: "VoxcordUninstallSilent"; Check: UninstallSilent
+
+[UninstallDelete]
+; Web view data of older builds lived next to the app.
+Type: filesandordirs; Name: "{app}\voxcord-app.exe.WebView2"
 
 [Code]
 // Before files are replaced on an update: stop the background service and a running Voxcord
