@@ -1,5 +1,8 @@
-name: Release Binaries (macOS, Windows & Linux)
+name: Release (macOS DMG & Windows installer)
 
+# Push a tag like `v0.1.0` to build both installers and open a DRAFT pre-release with them.
+# Review the draft on GitHub and publish it by hand. `workflow_dispatch` builds the installers
+# as workflow artifacts only (no release).
 on:
   push:
     tags:
@@ -10,25 +13,9 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build Release (${{ matrix.asset }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            asset: voxcord-macos-arm64
-            bin: voxcord
-            archive: tar.gz
-          - os: windows-latest
-            asset: voxcord-windows-x64
-            bin: voxcord.exe
-            archive: zip
-          - os: ubuntu-latest
-            asset: voxcord-linux-x64
-            bin: voxcord
-            archive: tar.gz
-    runs-on: ${{ matrix.os }}
+  macos:
+    name: Build macOS DMG (Apple Silicon)
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,45 +26,59 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary
-        run: cargo build --release --locked --bin voxcord
-
-      - name: Build Windows native settings DLL
-        if: matrix.os == 'windows-latest'
-        run: cargo build --release --locked -p voxcord-win-native
-
-      - name: Package release archive (Unix)
-        if: matrix.archive == 'tar.gz'
-        shell: bash
-        run: |
-          mkdir -p "dist/${{ matrix.asset }}"
-          cp "target/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}/"
-          cp -R plugins themes LICENSE README.md "dist/${{ matrix.asset }}/"
-          tar -C dist -czf "${{ matrix.asset }}.tar.gz" "${{ matrix.asset }}"
-
-      - name: Package release archive (Windows)
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path "dist/${{ matrix.asset }}" | Out-Null
-          Copy-Item "target/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}/"
-          Copy-Item "target/release/voxcord_win_native.dll" "dist/${{ matrix.asset }}/"
-          Copy-Item -Recurse plugins, themes, LICENSE, README.md "dist/${{ matrix.asset }}/"
-          Compress-Archive -Path "dist/${{ matrix.asset }}" -DestinationPath "${{ matrix.asset }}.zip"
+      - name: Build Voxcord.app and DMG
+        run: packaging/macos/build-dmg.sh
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}.${{ matrix.archive }}
+          name: voxcord-macos
+          path: dist/*.dmg
+
+  windows:
+    name: Build Windows installer (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --locked -p voxcord-launcher -p voxcord-app -p voxcord-win-native
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'voxcord-app' | Select-Object -ExpandProperty version
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD" packaging\windows\voxcord.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: voxcord-windows
+          path: dist/*.exe
 
   publish:
-    name: Publish GitHub Release
-    needs: build
+    name: Create draft GitHub release
+    needs: [macos, windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - name: Download build artifacts
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download installers
         uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -86,10 +87,14 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           cd artifacts
-          sha256sum voxcord-* > SHA256SUMS.txt
+          sha256sum Voxcord-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
-      - name: Publish Release
+      - name: Create draft pre-release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          draft: true
+          prerelease: true
+          name: Voxcord ${{ github.ref_name }} (Beta)
+          body_path: packaging/RELEASE_NOTES.md
           files: artifacts/*

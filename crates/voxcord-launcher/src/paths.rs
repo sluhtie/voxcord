@@ -64,4 +64,5 @@ pub fn bundled_resources_dir() -> Option<PathBuf> {
     candidates
         .into_iter()
         .find(|dir| dir.join("plugins").is_dir() || dir.join("themes").is_dir())
+        .map(|dir| dir.canonicalize().unwrap_or(dir))
 }
