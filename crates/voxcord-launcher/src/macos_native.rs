@@ -11,7 +11,9 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
-const VOXCORD_SETTINGS_OBJC: &str = include_str!("../../../native/macos/voxcord_settings.m");
+/// `libvoxcord_settings.dylib`, compiled from `native/macos/voxcord_settings.m` by `build.rs`.
+const SETTINGS_DYLIB: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/libvoxcord_settings.dylib"));
 const DYLIB_LOAD_PATH: &str = "@loader_path/libvoxcord_settings.dylib";
 
 const MH_MAGIC_64: u32 = 0xFEED_FACF;
@@ -310,44 +312,21 @@ pub fn codesign(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Compiles `libvoxcord_settings.dylib` using Apple's built-in `clang` directly into `dst_dylib`
-/// and signs it with [`codesign_identity`].
-pub fn build_and_sign_settings_dylib(dst_dylib: &Path) -> Result<()> {
-    let tmp_src = std::env::temp_dir().join(format!("voxcord_settings_{}.m", std::process::id()));
-    fs::write(&tmp_src, VOXCORD_SETTINGS_OBJC)
-        .context("failed to write temporary Objective-C source")?;
+/// Short fingerprint of the embedded settings dylib (changes whenever its source changes).
+pub fn settings_dylib_fingerprint() -> String {
+    ring::digest::digest(&ring::digest::SHA256, SETTINGS_DYLIB)
+        .as_ref()
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 
-    let status = Command::new("/usr/bin/clang")
-        .args([
-            "-arch",
-            "arm64",
-            "-shared",
-            "-O2",
-            "-fobjc-arc",
-            // Deploy back to 12.0 so CGWindowListCreateImage (used for permission-free own-window
-            // modal auto-detection) stays source-available: it is merely deprecated below 15.0,
-            // but obsoleted (a hard compile error) at the host's newer deployment target.
-            "-mmacosx-version-min=12.0",
-            "-framework",
-            "Cocoa",
-            "-framework",
-            "CoreGraphics",
-            "-framework",
-            "WebKit",
-            "-install_name",
-            DYLIB_LOAD_PATH,
-            "-o",
-        ])
-        .arg(dst_dylib)
-        .arg(&tmp_src)
-        .status()
-        .context("failed to invoke /usr/bin/clang to build libvoxcord_settings.dylib")?;
-    let _ = fs::remove_file(&tmp_src);
-
-    if !status.success() {
-        bail!("clang failed to compile libvoxcord_settings.dylib ({status})");
-    }
-
+/// Writes the prebuilt `libvoxcord_settings.dylib` (compiled into this binary by `build.rs`) to
+/// `dst_dylib` and signs it with [`codesign_identity`]. Needs no compiler on the user's Mac.
+pub fn install_settings_dylib(dst_dylib: &Path) -> Result<()> {
+    fs::write(dst_dylib, SETTINGS_DYLIB)
+        .with_context(|| format!("failed to write {}", dst_dylib.display()))?;
     codesign(dst_dylib).context("failed to sign libvoxcord_settings.dylib")
 }
 

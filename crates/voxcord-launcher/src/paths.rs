@@ -50,3 +50,18 @@ impl VoxcordPaths {
         }
     }
 }
+
+/// Directory holding resources shipped with an installed Voxcord (built-in `plugins/` and
+/// `themes/`): `Voxcord.app/Contents/Resources` on macOS, the install folder next to the
+/// executables elsewhere. `None` when running from a dev checkout (`target/…`).
+pub fn bundled_resources_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    let candidates = [
+        exe_dir.join("../Resources"), // macOS app bundle: Contents/MacOS -> Contents/Resources
+        exe_dir.to_path_buf(),        // Windows / Linux install folder
+    ];
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("plugins").is_dir() || dir.join("themes").is_dir())
+}

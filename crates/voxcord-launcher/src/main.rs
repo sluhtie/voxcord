@@ -4,6 +4,7 @@ mod discovery;
 #[cfg(target_os = "macos")]
 mod macos_native;
 mod paths;
+mod trust;
 #[cfg(target_os = "windows")]
 mod windows_native;
 
@@ -54,6 +55,9 @@ enum Commands {
         /// Optional custom plugins directory.
         #[arg(long)]
         plugins_dir: Option<PathBuf>,
+        /// Machine-readable summary (used by the Voxcord app).
+        #[arg(long)]
+        json: bool,
     },
     /// Query a live running Voxcord session over authenticated local IPC.
     Status,
@@ -120,6 +124,16 @@ enum CaAction {
     Init,
     /// Print the exact path to the local CA certificate.
     Path,
+    /// Create the CA if needed and make the OS trust it for the current user (the OS asks to confirm).
+    Install,
+    /// Show whether the local CA exists and is trusted by the OS.
+    Status {
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove the OS trust for the local CA (the CA files stay; `ca install` re-adds it).
+    Uninstall,
 }
 
 #[derive(Subcommand)]
@@ -200,6 +214,10 @@ impl IpcHandler for LauncherIpcHandler {
                 }
             })),
             "plugins.list" => Ok(json!(self.runtime.list_plugins())),
+            "voxcord.shutdown" => {
+                request_shutdown();
+                Ok(json!({ "stopping": true }))
+            }
             "plugins.setEnabled" => {
                 let id = params
                     .get("id")
@@ -280,7 +298,11 @@ impl IpcHandler for LauncherIpcHandler {
                 }
                 let restarting = if restart {
                     if let Some(ref tx) = self.phoenix_ctrl {
-                        tx.send(PhoenixControl::Restart { themed: false }).is_ok()
+                        // Keep Voxcord's settings integration; only the colors go back to stock.
+                        tx.send(PhoenixControl::Restart {
+                            themed: cfg!(any(target_os = "macos", target_os = "windows")),
+                        })
+                        .is_ok()
                     } else {
                         false
                     }
@@ -308,7 +330,14 @@ async fn main() -> Result<()> {
         Commands::Doctor {
             channel,
             plugins_dir,
-        } => cmd_doctor(&paths, &channel, plugins_dir),
+            json,
+        } => {
+            if json {
+                cmd_doctor_json(&paths, &channel)
+            } else {
+                cmd_doctor(&paths, &channel, plugins_dir)
+            }
+        }
         Commands::Status => cmd_status(&paths).await,
         Commands::Config { action } => cmd_config(&paths, action),
         Commands::Ca { action } => cmd_ca(&paths, action),
@@ -343,8 +372,16 @@ async fn main() -> Result<()> {
     }
 }
 
+/// Built-in plugins: an explicit `--plugins-dir`, else the ones shipped with an installed Voxcord,
+/// else `./plugins` (dev checkout), else the user data dir.
 fn resolve_plugins_dir(paths: &VoxcordPaths, explicit: Option<PathBuf>) -> PathBuf {
     if let Some(dir) = explicit {
+        return dir;
+    }
+    if let Some(dir) = paths::bundled_resources_dir()
+        .map(|r| r.join("plugins"))
+        .filter(|d| d.is_dir())
+    {
         return dir;
     }
     let cwd_plugins = PathBuf::from("plugins");
@@ -354,8 +391,16 @@ fn resolve_plugins_dir(paths: &VoxcordPaths, explicit: Option<PathBuf>) -> PathB
     paths.plugins_dir.clone()
 }
 
+/// Theme search path: shipped themes (installed app), `./themes` (dev checkout), then the user's
+/// own themes in the data dir (imported via `voxcord themes import`).
 fn resolve_theme_dirs(paths: &VoxcordPaths) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
+    if let Some(dir) = paths::bundled_resources_dir()
+        .map(|r| r.join("themes"))
+        .filter(|d| d.is_dir())
+    {
+        dirs.push(dir);
+    }
     let cwd_themes = PathBuf::from("themes");
     if cwd_themes.is_dir() {
         dirs.push(cwd_themes);
@@ -398,10 +443,39 @@ fn session_state(paths: &VoxcordPaths) -> SessionState {
     }
 }
 
-/// Resolves when Voxcord is asked to stop: Ctrl+C everywhere, plus SIGTERM on Unix and
-/// Ctrl+Break / console-window close / logoff / shutdown on Windows — so closing the console is a
-/// clean stop (Discord quit, ports freed, `ipc.token` removed) instead of a hard kill.
+static SHUTDOWN_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn shutdown_notify() -> &'static tokio::sync::Notify {
+    static NOTIFY: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+    NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Asks the running session to stop gracefully (IPC `voxcord.shutdown`, used by the Voxcord app).
+fn request_shutdown() {
+    SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+    shutdown_notify().notify_waiters();
+}
+
+/// Resolves when Voxcord is asked to stop: an IPC `voxcord.shutdown` request (the Voxcord app),
+/// or an OS signal (see [`os_shutdown_signal`]).
 async fn shutdown_signal() {
+    let notified = shutdown_notify().notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+        return;
+    }
+    tokio::select! {
+        _ = notified => {}
+        _ = os_shutdown_signal() => {}
+    }
+}
+
+/// Ctrl+C everywhere, plus SIGTERM on Unix and Ctrl+Break / console-window close / logoff /
+/// shutdown on Windows — so closing the console is a clean stop (Discord quit, ports freed,
+/// `ipc.token` removed) instead of a hard kill.
+async fn os_shutdown_signal() {
     #[cfg(windows)]
     {
         use tokio::signal::windows;
@@ -444,6 +518,41 @@ async fn shutdown_signal() {
     {
         let _ = tokio::signal::ctrl_c().await;
     }
+}
+
+/// One-line JSON health summary for the Voxcord app: Discord install, CA trust, running session.
+fn cmd_doctor_json(paths: &VoxcordPaths, channel: &str) -> Result<()> {
+    let discord = discover_phoenix(channel).map(|inst| {
+        json!({
+            "version": inst.version,
+            "channel": inst.channel,
+            "executable": inst.executable,
+        })
+    });
+    let ca_exists = paths.ca_cert.is_file() && paths.ca_key.is_file();
+    let ca_trusted = ca_exists
+        && LocalCa::from_pem_files(&paths.ca_cert, &paths.ca_key)
+            .ok()
+            .and_then(|ca| trust::is_trusted(&paths.ca_cert, ca.cert_der().as_ref()).ok())
+            .unwrap_or(false);
+    let (session, port) = match session_state(paths) {
+        SessionState::NotRunning => ("stopped", None),
+        SessionState::Running(port) => ("running", Some(port)),
+        SessionState::Stale(port) => ("stale", Some(port)),
+    };
+    println!(
+        "{}",
+        json!({
+            "voxcord_version": env!("CARGO_PKG_VERSION"),
+            "platform": std::env::consts::OS,
+            "native_integration": cfg!(any(target_os = "macos", target_os = "windows")),
+            "discord": discord,
+            "ca": { "exists": ca_exists, "trusted": ca_trusted },
+            "session": { "state": session, "ipc_port": port },
+            "data_dir": paths.data_dir,
+        })
+    );
+    Ok(())
 }
 
 fn cmd_doctor(paths: &VoxcordPaths, channel: &str, plugins_dir: Option<PathBuf>) -> Result<()> {
@@ -548,7 +657,7 @@ fn cmd_config(paths: &VoxcordPaths, action: ConfigAction) -> Result<()> {
 fn cmd_ca(paths: &VoxcordPaths, action: CaAction) -> Result<()> {
     match action {
         CaAction::Init => {
-            let _ca = LocalCa::load_or_create(&paths.ca_cert, &paths.ca_key)
+            LocalCa::load_or_create(&paths.ca_cert, &paths.ca_key)
                 .context("failed to initialize local Voxcord CA")?;
             println!(
                 "Local per-machine CA ready at:\n  {}",
@@ -556,39 +665,66 @@ fn cmd_ca(paths: &VoxcordPaths, action: CaAction) -> Result<()> {
             );
             println!();
             println!(
-                "To allow Discord Phoenix (rustls-platform-verifier) to trust this local proxy CA"
+                "Discord Phoenix must trust this CA (for YOUR user account only) so Voxcord's"
             );
-            println!("for YOUR user account only (never shared across machines), run:");
-            println!();
-            #[cfg(target_os = "macos")]
-            {
-                println!(
-                    "  security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db \"{}\"",
-                    paths.ca_cert.display()
-                );
-                println!("\nTo remove trust later:");
-                println!("  security delete-certificate -c \"Voxcord Local Proxy CA\" ~/Library/Keychains/login.keychain-db");
-            }
-            #[cfg(target_os = "windows")]
-            {
-                println!(
-                    "  certutil -user -addstore Root \"{}\"",
-                    paths.ca_cert.display()
-                );
-                println!("\nTo remove trust later:");
-                println!("  certutil -user -delstore Root \"Voxcord Local Proxy CA\"");
-            }
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            {
-                println!(
-                    "  Install {} into your user/system CA trust store.",
-                    paths.ca_cert.display()
-                );
-            }
+            println!(
+                "local proxy can work. Run `voxcord ca install` — your OS asks you to confirm."
+            );
+            println!("`voxcord ca uninstall` removes the trust again.");
             Ok(())
         }
         CaAction::Path => {
             println!("{}", paths.ca_cert.display());
+            Ok(())
+        }
+        CaAction::Install => {
+            let ca = LocalCa::load_or_create(&paths.ca_cert, &paths.ca_key)
+                .context("failed to initialize local Voxcord CA")?;
+            if trust::is_trusted(&paths.ca_cert, ca.cert_der().as_ref()).unwrap_or(false) {
+                println!("[OK] The local Voxcord CA is already trusted.");
+                return Ok(());
+            }
+            println!("Asking your OS to trust the local Voxcord CA for your user account…");
+            trust::install(&paths.ca_cert)?;
+            if trust::is_trusted(&paths.ca_cert, ca.cert_der().as_ref())? {
+                println!("[OK] The local Voxcord CA is now trusted.");
+                Ok(())
+            } else {
+                anyhow::bail!("the certificate was added, but the OS still does not trust it")
+            }
+        }
+        CaAction::Status { json } => {
+            let exists = paths.ca_cert.is_file() && paths.ca_key.is_file();
+            let trusted = if exists {
+                let ca = LocalCa::from_pem_files(&paths.ca_cert, &paths.ca_key)
+                    .context("failed to read the local Voxcord CA")?;
+                trust::is_trusted(&paths.ca_cert, ca.cert_der().as_ref()).unwrap_or(false)
+            } else {
+                false
+            };
+            if json {
+                println!(
+                    "{}",
+                    json!({ "exists": exists, "trusted": trusted, "path": paths.ca_cert })
+                );
+            } else {
+                println!(
+                    "Local CA : {}",
+                    if exists { "present" } else { "not created yet" }
+                );
+                println!("Trusted  : {}", if trusted { "yes" } else { "no" });
+            }
+            Ok(())
+        }
+        CaAction::Uninstall => {
+            if !paths.ca_cert.is_file() {
+                println!("No local Voxcord CA exists; nothing to remove.");
+                return Ok(());
+            }
+            let ca = LocalCa::from_pem_files(&paths.ca_cert, &paths.ca_key)
+                .context("failed to read the local Voxcord CA")?;
+            trust::uninstall(&paths.ca_cert, ca.cert_der().as_ref())?;
+            println!("[OK] Removed the OS trust for the local Voxcord CA.");
             Ok(())
         }
     }
@@ -809,6 +945,88 @@ fn apply_mana_theme_to_clone(
     compiled: &voxcord_theme::CompiledTheme,
     patch_all_dark: bool,
 ) -> Result<voxcord_theme::CatalogPatchReport> {
+    build_mac_clone(paths, channel, Some(compiled), patch_all_dark)
+}
+
+/// What the current isolated clone was built from. When any of it changes (Discord updated,
+/// a new Voxcord version, a different theme), [`ensure_mac_clone`] rebuilds the clone.
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct CloneStamp {
+    discord_version: String,
+    voxcord_version: String,
+    settings_dylib: String,
+    theme: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+fn clone_stamp(discord_version: &str, theme: Option<&str>) -> CloneStamp {
+    CloneStamp {
+        discord_version: discord_version.to_string(),
+        voxcord_version: env!("CARGO_PKG_VERSION").to_string(),
+        settings_dylib: macos_native::settings_dylib_fingerprint(),
+        theme: theme.map(str::to_string),
+    }
+}
+
+#[cfg(target_os = "macos")]
+/// The active theme from `config.toml`, compiled — `None` when no theme is active (stock colors)
+/// or when it can no longer be found or compiled (then stock colors with a warning).
+fn load_active_theme(paths: &VoxcordPaths) -> Option<voxcord_theme::CompiledTheme> {
+    let id = VoxcordConfig::load_or_default(&paths.config_file)
+        .ok()?
+        .active_theme?;
+    let entry = discover_themes(&resolve_theme_dirs(paths))
+        .into_iter()
+        .find(|t| t.id == id);
+    let compiled = entry
+        .context("theme not found")
+        .and_then(|t| Ok(ThemeDocument::load_from_file(&t.path)?.compile()?));
+    match compiled {
+        Ok(c) => Some(c),
+        Err(err) => {
+            tracing::warn!(theme = %id, error = %err, "active theme unavailable; using Discord's stock colors");
+            None
+        }
+    }
+}
+
+/// Makes sure the isolated clone exists and matches the installed Discord, this Voxcord build and
+/// the active theme; rebuilds it otherwise (e.g. right after a Discord update). Returns whether a
+/// rebuild happened.
+#[cfg(target_os = "macos")]
+fn ensure_mac_clone(paths: &VoxcordPaths, channel: &str) -> Result<bool> {
+    let inst = discover_phoenix(channel)
+        .with_context(|| format!("could not find Discord Phoenix for channel '{channel}'"))?;
+    let theme = load_active_theme(paths);
+    let wanted = clone_stamp(&inst.version, theme.as_ref().map(|t| t.meta.id.as_str()));
+    let clone_bin = paths
+        .themed_clone_dir
+        .join("Discord.app/Contents/MacOS/Discord");
+    let current: Option<CloneStamp> = fs::read_to_string(paths.themed_clone_dir.join("clone.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok());
+    if clone_bin.is_file() && current.as_ref() == Some(&wanted) {
+        return Ok(false);
+    }
+    tracing::info!(
+        discord = %inst.version,
+        theme = ?wanted.theme,
+        "preparing Voxcord's copy of Discord (first start, Discord update or theme change)"
+    );
+    build_mac_clone(paths, channel, theme.as_ref(), true)?;
+    Ok(true)
+}
+
+/// Builds the isolated APFS clone of Discord.app with Voxcord's settings integration and,
+/// optionally, a theme. The original Discord.app is never modified.
+#[cfg(target_os = "macos")]
+fn build_mac_clone(
+    paths: &VoxcordPaths,
+    channel: &str,
+    compiled: Option<&voxcord_theme::CompiledTheme>,
+    patch_all_dark: bool,
+) -> Result<voxcord_theme::CatalogPatchReport> {
     let inst = discover_phoenix(channel)
         .with_context(|| format!("could not find Discord Phoenix for channel '{channel}'"))?;
     let src_app = inst
@@ -845,13 +1063,22 @@ fn apply_mana_theme_to_clone(
     let dst_bin = dst_app.join("Contents/MacOS/Discord");
     let mut bytes = fs::read(&dst_bin)
         .with_context(|| format!("failed to read cloned binary {}", dst_bin.display()))?;
-    let report = patch_mana_catalog_in_bytes(&mut bytes, compiled, patch_all_dark)
-        .context("failed to patch Mana catalog in cloned Phoenix binary")?;
+    let report = match compiled {
+        Some(theme) => patch_mana_catalog_in_bytes(&mut bytes, theme, patch_all_dark)
+            .context("failed to patch Mana catalog in cloned Phoenix binary")?,
+        None => voxcord_theme::CatalogPatchReport {
+            catalog_offset: 0,
+            catalog_len: 0,
+            target_themes: Vec::new(),
+            tokens_patched: 0,
+            tokens_unmatched: 0,
+        },
+    };
 
     // 4. Build & inject native Voxcord Settings sidebar dylib into the isolated clone (best-effort).
     if let Some(rva) = macos_native::find_render_sections_rva(&bytes) {
         let dst_dylib = dst_app.join("Contents/MacOS/libvoxcord_settings.dylib");
-        match macos_native::build_and_sign_settings_dylib(&dst_dylib)
+        match macos_native::install_settings_dylib(&dst_dylib)
             .and_then(|()| macos_native::inject_lc_load_dylib(&mut bytes))
         {
             Ok(_) => {
@@ -883,6 +1110,13 @@ fn apply_mana_theme_to_clone(
         ad_hoc = macos_native::codesign_identity() == "-",
         "signed isolated clone"
     );
+
+    let stamp = clone_stamp(&inst.version, compiled.map(|t| t.meta.id.as_str()));
+    fs::write(
+        paths.themed_clone_dir.join("clone.json"),
+        serde_json::to_string_pretty(&stamp)?,
+    )
+    .context("failed to write clone.json")?;
 
     Ok(report)
 }
@@ -1223,12 +1457,15 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                 let exe = match phoenix_bin {
                     Some(ref p) => p.clone(),
                     None if use_themed => {
+                        #[cfg(target_os = "macos")]
+                        ensure_mac_clone(paths, &channel)
+                            .context("failed to prepare Voxcord's copy of Discord")?;
                         let themed_bin = paths
                             .themed_clone_dir
                             .join("Discord.app/Contents/MacOS/Discord");
                         if !themed_bin.is_file() {
                             anyhow::bail!(
-                                "No themed clone found at {}. Run `voxcord themes apply <theme-id>` first.",
+                                "Voxcord's copy of Discord is missing at {}.",
                                 themed_bin.display()
                             );
                         }

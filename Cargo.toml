@@ -25,6 +25,7 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
+ring = "0.17"
 anyhow = "1"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
