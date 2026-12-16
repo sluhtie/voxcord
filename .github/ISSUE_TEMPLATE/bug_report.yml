@@ -13,9 +13,16 @@ body:
       label: Platform
       options:
         - macOS (ARM64 / Apple Silicon)
-        - macOS (x64)
         - Windows (x64)
-        - Linux
+        - Linux (CLI only)
+    validations:
+      required: true
+  - type: input
+    id: voxcord_version
+    attributes:
+      label: Voxcord Version
+      description: From the installer file name (e.g. `Voxcord-0.1.0-…`) or `voxcord --version`. For source builds, add the commit.
+      placeholder: "e.g. 0.1.0 (Beta) / main @ abc1234"
     validations:
       required: true
   - type: input
@@ -23,6 +30,16 @@ body:
     attributes:
       label: Discord Phoenix Version
       placeholder: "e.g. 2.0.101321 (Stable)"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How do you run Voxcord?
+      options:
+        - Desktop app (Patch Discord)
+        - voxcord run --themed
+        - voxcord run (proxy only)
     validations:
       required: true
   - type: textarea
@@ -33,7 +50,13 @@ body:
     validations:
       required: true
   - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `voxcord doctor`
+      render: text
+  - type: textarea
     id: logs
     attributes:
       label: Redacted Logs / Error Output
+      description: Remove any tokens. Never attach files from Voxcord's `certs/` folder.
       render: text

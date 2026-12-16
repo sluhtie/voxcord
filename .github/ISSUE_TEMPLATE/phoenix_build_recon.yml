@@ -1,4 +1,4 @@
-name: Phoenix Build Recon (Phase 0 / Offset Analysis)
+name: Phoenix Build Recon
 description: Share technical observations for a Discord Phoenix build (no binaries!)
 title: "[Recon]: Phoenix "
 labels: ["recon"]
@@ -24,11 +24,17 @@ body:
       placeholder: "e.g. 2.0.101321 (Stable)"
     validations:
       required: true
-  - type: input
-    id: experiment
+  - type: dropdown
+    id: area
     attributes:
-      label: Related Phase 0 Experiment
-      placeholder: "e.g. Exp 0.1 / Exp 0.2 / Exp 0.3 / Exp 0.4 / Exp 0.5"
+      label: Area
+      options:
+        - Proxy / NoTrack / gateway protocol
+        - Settings sidebar integration (hook / scanner)
+        - Mana theme catalog
+        - Settings panel (WKWebView / WebView2)
+        - Launch / updater / background service
+        - Other
   - type: textarea
     id: findings
     attributes:

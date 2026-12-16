@@ -16,15 +16,15 @@
 
 <p>
   <strong>A native open-source client mod for Discord Phoenix (Rust &amp; GPUI).</strong><br/>
-  TypeScript user plugins, Mana design themes, privacy protection, and update resilience — inspired by <a href="https://github.com/Vendicated/Vencord">Vencord</a>, architected from scratch for Discord's native desktop client.
+  Sandboxed plugins, Mana design themes, privacy protection, and update resilience — inspired by <a href="https://github.com/Vendicated/Vencord">Vencord</a>, architected from scratch for Discord's native desktop client.
 </p>
 
 <p>
-  <a href="#quick-start"><strong>Quick Start</strong></a> ·
+  <a href="#install-beta"><strong>Install</strong></a> ·
+  <a href="#build-from-source--cli"><strong>Build from Source</strong></a> ·
   <a href="docs/PLAN.md"><strong>Master Plan</strong></a> ·
   <a href="docs/architecture/overview.md"><strong>Architecture</strong></a> ·
-  <a href="docs/specs/plugin-api.md"><strong>Plugin API</strong></a> ·
-  <a href="docs/recon/phase-0-results.md"><strong>Phase 0 Results</strong></a>
+  <a href="docs/specs/plugin-api.md"><strong>Plugin API</strong></a>
 </p>
 
 </div>
@@ -39,43 +39,107 @@ With **Discord Phoenix**, Discord is replacing Electron, the Chromium DOM, CSS, 
 
 | Pillar | Voxcord Approach |
 |---|---|
-| **Update-Resilient Data Layer** | Protocol-level REST & Gateway interception (`zlib`/`zstd`, ETF/JSON, `resume_gateway_url`) backed by a lightweight state mirror (`voxcord-state`) and always-on `NoTrack` — decoupled from binary layouts. |
-| **Sandboxed TypeScript Plugins** | Embedded **QuickJS** runtime with `@voxcord/types`, declarative manifest capabilities, a 25 ms watchdog budget, and strict token redaction. End users do not need Node.js installed. |
-| **Mana Themes Without CSS** | Declarative **TOML theme format** targeting Mana design tokens, live reload, and a built-in **CSS variable importer** for existing Vencord and BetterDiscord themes. |
-| **Security & Crash Resilience** | Ed25519-signed `offsets.json` with local byte-signature verification, automatic **Safe Mode** after failed launches, graceful degradation, and `exediff`-safe loaders targeting **macOS (ARM64)** & **Windows (x64)** in parallel. |
+| **Update-Resilient Data Layer** | Protocol-level REST & Gateway interception (`zlib`/`zstd`, ETF/JSON) through a local proxy, backed by a lightweight state mirror (`voxcord-state`) and always-on `NoTrack` — decoupled from binary layouts. |
+| **Sandboxed Plugins** | Embedded **QuickJS** runtime with `@voxcord/types` typings, declarative manifest capabilities, a 25 ms watchdog budget, and strict token redaction. Plugins are **opt-in** (all off by default). End users do not need Node.js installed. |
+| **Mana Themes Without CSS** | Declarative **TOML theme format** targeting Mana design tokens, one-click apply from Discord's own settings (Discord restarts with the new colors), and a built-in **CSS variable importer** for existing Vencord and BetterDiscord themes. |
+| **Security & Crash Resilience** | The original Discord installation is never modified. Native hook targets are found by scanning the running Discord build and verified against exact bytes before anything is patched (Ed25519-signed offset feeds are planned for Phase 4). Automatic **Safe Mode** after 3 failed starts, per-user local CA, **macOS (Apple Silicon)** & **Windows (x64)** in parallel. |
 
 ---
 
-## Quick Start
+## Install (Beta)
 
-Voxcord's **Layer 1 Proxy & Plugin Runtime** launches the **unmodified, officially signed** Discord Phoenix client via `--proxy-server` on both **macOS ARM64** and **Windows x64** — preserving OS credential stores, DAVE E2EE, Krisp noise suppression, and Discord's `exediff` updater.
+> **Voxcord 0.1.0 is a beta.** The installers are not code-signed yet, so your OS warns on first launch (see step 2). Client modifications violate Discord's Terms of Service — use Voxcord at your own risk.
+
+**Requirements:** Discord's new native desktop client (**Phoenix**) installed, and a Mac with **Apple Silicon** or a **Windows x64** PC. On Linux only the command-line tool is available (see [Build from Source](#build-from-source--cli)).
+
+1. **Download** the installer from [GitHub Releases](https://github.com/sluhtie/voxcord/releases):
+   - **macOS:** `Voxcord-<version>-macos-arm64.dmg` — open it and drag **Voxcord** into **Applications**. Do this *before* patching: Voxcord's background service must point to the app's final location.
+   - **Windows:** `Voxcord-Setup-<version>-windows-x64.exe` — run it. Setup installs for your user account only (no administrator rights) into `%LOCALAPPDATA%\Programs\Voxcord` and adds a **Voxcord** entry to the Start menu.
+2. **First launch of the unsigned beta:**
+   - **macOS:** open Voxcord once. When macOS blocks it, go to **System Settings → Privacy & Security** and click **Open Anyway**.
+   - **Windows:** if SmartScreen appears, click **More info → Run anyway**.
+3. Open **Voxcord** and click **Patch Discord** (one time). Voxcord creates a certificate on your computer and asks your OS to trust it for your user account (macOS asks for your password or Touch ID; Windows shows a security warning you confirm). The certificate is unique to your computer and never leaves it. You can close the Voxcord app afterwards.
+4. **Start Discord as usual** — from the Dock, the Start menu, Discord's own autostart, or after a Discord update. Voxcord is active automatically.
+5. In Discord, open **Settings** and scroll down the sidebar to the **Voxcord** section (**Voxcord**, **Plugins**, **Themes**). All plugins start **off** — turn on the ones you want under **Plugins**. Applying a theme under **Themes** restarts Discord with the new colors.
+
+**How it works**
+
+- Patching installs a small, invisible Voxcord background service that starts when you log in (macOS: a LaunchAgent `dev.voxcord.agent`; Windows: a "Voxcord" entry in your user's startup programs). When you start Discord normally, the service notices it and restarts Discord once through Voxcord. That's why Discord may briefly close and reopen right after you start it.
+- Your Discord installation is never modified:
+  - **macOS:** Voxcord runs Discord from its own copy of the app. The first time, macOS may ask for your login password so this copy can use your saved Discord sign-in (choose **Always Allow**). Krisp noise suppression falls back to Discord's standard noise suppression in this copy.
+  - **Windows:** the in-Discord integration uses `voxcord_win_native.dll`, which ships with Voxcord. Discord's own files stay untouched.
+
+**Repair & Remove**
+
+- Something not working? Open the Voxcord app and click **Repair** — it re-applies everything (certificate trust, background service and, on macOS, Voxcord's copy of Discord).
+- To go back to plain Discord, open the Voxcord app and click **Remove**. This stops Voxcord and removes the background service, the certificate trust and, on macOS, Voxcord's copy of Discord; tick the checkbox to also delete your Voxcord settings. Discord is back to normal.
+- Then delete the app itself: on **macOS**, drag **Voxcord** from Applications to the Trash; on **Windows**, use **Settings → Apps → Installed apps → Voxcord → Uninstall** (the uninstaller also runs the removal, but keeps your Voxcord settings unless you deleted them with **Remove**).
+
+---
+
+## Build from Source & CLI
+
+For developers and for Linux. Everything the app does is available through the `voxcord` command-line tool.
+
+**Prerequisites:** a stable Rust toolchain; on macOS the Xcode Command Line Tools (`clang` builds the in-Discord settings library); on Windows the MSVC toolchain.
 
 ```bash
-# 1. Run the full offline test suite (unit + mock Discord E2E tests — no Discord account needed)
+# 1. Offline test suite (unit + mock-Discord E2E tests — no Discord account needed)
 cargo test --workspace
 
-# 2. Inspect your local Discord Phoenix installation, config, and built-in plugins
+# 2. Check your Discord install, config, certificate trust, and plugins
 cargo run --bin voxcord -- doctor
 
-# 3. Initialize config.toml and your unique per-machine local CA
-cargo run --bin voxcord -- config init
-cargo run --bin voxcord -- ca init
+# 3. One-time: create the per-machine CA and let your OS trust it (undo with `ca uninstall`)
+cargo run --bin voxcord -- ca install
 
-# 4. List, validate, or import Mana themes (Vencord/BetterDiscord .theme.css supported)
+# 4. Windows only: build the in-Discord integration DLL that `run --themed` loads
+cargo build -p voxcord-win-native
+
+# 5. Plugins are off by default — enable the ones you want
+cargo run --bin voxcord -- plugins list
+cargo run --bin voxcord -- plugins enable dev.voxcord.silent-typing
+
+# 6. Pick a theme (5 built-in) or import a Vencord/BetterDiscord .theme.css
 cargo run --bin voxcord -- themes list
-cargo run --bin voxcord -- themes import path/to/your.theme.css -o imported.toml
+cargo run --bin voxcord -- themes use voxcord-obsidian
+cargo run --bin voxcord -- themes import path/to/your.theme.css -o themes/your-theme.toml
 
-# 5. Start Voxcord (NoTrack + voxcord-state + QuickJS plugins + authenticated IPC) and launch Phoenix
-cargo run --bin voxcord -- run
+# 7. Run Discord through Voxcord: settings inside Discord + the active theme (macOS & Windows)
+cargo run --bin voxcord -- run --themed    # add --quit-running-discord to restart an open Discord
+#    Plain `run` = proxy, NoTrack and plugins only, with the unmodified, officially signed Discord.
 
-# 6. Apply a Mana theme (macOS: isolated APFS clone; Windows: zero-disk RAM patching via DLL)
-cargo run --bin voxcord -- themes apply voxcord-obsidian
-cargo run --bin voxcord -- run --themed   # Voxcord settings appear inside Discord's own settings on macOS & Windows
-
-# 7. Query live session metrics or toggle plugins while running
+# 8. While running, and to clean up
 cargo run --bin voxcord -- status
-cargo run --bin voxcord -- plugins disable dev.voxcord.silent-typing
+cargo run --bin voxcord -- stop
+cargo run --bin voxcord -- uninstall       # --purge also deletes config and data
 ```
+
+Run these from the repository root so the built-in `plugins/` and `themes/` are found. The desktop app is built with `cargo build --bin voxcord --bin voxcord-app` (it drives the `voxcord` binary next to it; `voxcord-app --background` is the background service that **Patch Discord** registers). Installers are produced by [`packaging/macos/build-dmg.sh`](packaging/macos/build-dmg.sh) and [`packaging/windows/voxcord.iss`](packaging/windows/voxcord.iss).
+
+<details>
+<summary><strong>CLI reference</strong></summary>
+
+| Command | Purpose |
+|---|---|
+| `voxcord doctor [--channel <c>] [--plugins-dir <dir>] [--json]` | Discord install, config, CA, session and plugin overview |
+| `voxcord ca install` / `ca status [--json]` / `ca uninstall` | Create the CA and make the OS trust it / check / remove the trust |
+| `voxcord ca init` / `ca path` | Only create the CA / print its path |
+| `voxcord config init` / `config show` | Write the default `config.toml` / print the active config |
+| `voxcord plugins [list] [--plugins-dir <dir>]` | List plugins, their state and capabilities |
+| `voxcord plugins enable <id>` / `plugins disable <id>` | Toggle a plugin (applied live to a running session) |
+| `voxcord themes list` / `themes use <id>` | List themes / select the active theme |
+| `voxcord themes apply [<id or file>] [--channel <c>] [--single-variant]` | Apply a theme now (macOS: rebuilds Voxcord's copy of Discord) |
+| `voxcord themes validate <file>` / `themes import <css> [-o <out>]` | Check a `.toml` theme / convert a `.theme.css` |
+| `voxcord run [--themed] [--quit-running-discord] [--channel <c>] [--port <p>] [--plugins-dir <dir>] [--no-launch] [--disable-notrack] [--phoenix-bin <path>]` | Start Voxcord and Discord |
+| `voxcord status` / `voxcord stop` | Query / stop a running session |
+| `voxcord uninstall [--purge]` | Stop, remove the CA trust and Voxcord's copy of Discord (`--purge`: also config and data) |
+
+Environment: `VOXCORD_SAFE_MODE=1` forces Safe Mode, `RUST_LOG` controls logging, `VOXCORD_SIGN_IDENTITY` picks the macOS code-signing identity for Voxcord's copy of Discord.
+
+**Where Voxcord keeps its files:** macOS `~/Library/Application Support/dev.voxcord.Voxcord/`; Windows `%APPDATA%\voxcord\Voxcord\config\` (config) and `%LOCALAPPDATA%\voxcord\Voxcord\data\` (everything else); Linux `~/.config/voxcord/` and `~/.local/share/voxcord/`.
+
+</details>
 
 ---
 
@@ -83,38 +147,39 @@ cargo run --bin voxcord -- plugins disable dev.voxcord.silent-typing
 
 | Layer | Crates | Status | Responsibilities |
 |---|---|---|---|
-| **0 · Core & Launcher** | [`voxcord-core`](crates/voxcord-core), [`voxcord-launcher`](crates/voxcord-launcher) | **Implemented** | Multi-channel Phoenix discovery (macOS & Windows), `config.toml` persistence, Safe Mode boot counter (`boot.lock`), authenticated local JSON-RPC IPC (`ipc.token`), per-machine CA setup, zero-patch `--proxy-server` launch |
+| **0 · Core & Launcher** | [`voxcord-core`](crates/voxcord-core), [`voxcord-launcher`](crates/voxcord-launcher) | **Implemented** | Multi-channel Phoenix discovery (macOS & Windows), `config.toml` persistence, Safe Mode boot counter (`boot.lock`), authenticated local JSON-RPC IPC (`ipc.token`), per-machine CA with OS trust (`ca install`), zero-patch `--proxy-server` launch, `stop` / `uninstall` |
 | **1 · Network & State** | [`voxcord-net`](crates/voxcord-net), [`voxcord-state`](crates/voxcord-state) | **Implemented** | Local TLS proxy (`127.0.0.1`), `NoTrack` (`/science`, `/metrics/v2`, Sentry, Cloudflare K2), `zstd-stream`/`zlib-stream` + JSON/ETF codecs, LRU/SQLite state mirror |
-| **2 · Theme Engine & Sigscan** | [`voxcord-theme`](crates/voxcord-theme), [`themes/`](themes), [`tools/sigscan`](tools/sigscan/macho_sigscan.py) | **Implemented** | TOML theme schema v1, `0xRRGGBBAA` & HSLA compiler, Vencord/BetterDiscord `.theme.css` importer, 5 built-in themes (`voxcord-obsidian`, `catppuccin-mocha`, `dracula`, `nord`, `rose-pine`), safe exact-length Mana catalog applier (macOS isolated APFS clone & Windows in-memory RAM patching — original `Discord.exe` / `Discord.app` never modified), Mach-O ARM64 & PE64 x64 dynamic scanners |
-| **3 · Plugin Runtime, UI & Native Settings** | [`voxcord-js`](crates/voxcord-js), [`voxcord-ui`](crates/voxcord-ui), [`native/macos`](native/macos/voxcord_settings.m), [`voxcord-win-native`](crates/voxcord-win-native), [`voxcord-mock-discord`](crates/voxcord-mock-discord), [`sdk/types`](sdk/types/index.d.ts), [`plugins/`](plugins) | **Implemented** | Sandboxed QuickJS worker (`32 MiB` heap, `25 ms` watchdog, circuit breaker, capability checks, `ctx.storage`, live toggle, `eval` disabled), embedded native Settings sidebar category (`Voxcord`: `Voxcord`, `Plugins`, `Themes`, each with its own native icon) + in-window panel (`WKWebView` on macOS ARM64, Edge `WebView2` on Windows x64, backed by a loopback-only token-authenticated `voxcord-ui` server), 5 built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`, `CleanLinks`, `NoReplyMention`), all **off by default** (opt-in via Settings → Plugins or `voxcord plugins enable`), offline E2E harness |
+| **2 · Theme Engine & Scanners** | [`voxcord-theme`](crates/voxcord-theme), [`themes/`](themes), [`tools/sigscan`](tools/sigscan/macho_sigscan.py) | **Implemented** | TOML theme schema v1, hex/`rgb()`/`hsl()` → `0xRRGGBBAA` compiler, Vencord/BetterDiscord `.theme.css` importer, 5 built-in themes (`voxcord-obsidian`, `catppuccin-mocha`, `dracula`, `nord`, `rose-pine`), safe exact-length Mana catalog patcher (macOS: Voxcord's isolated APFS copy of Discord; Windows: in memory — original `Discord.app` / `Discord.exe` never modified), runtime Mach-O ARM64 & PE64 x64 scanners |
+| **3 · Plugin Runtime, UI & Native Settings** | [`voxcord-js`](crates/voxcord-js), [`voxcord-ui`](crates/voxcord-ui), [`native/macos`](native/macos/voxcord_settings.m), [`voxcord-win-native`](crates/voxcord-win-native), [`voxcord-mock-discord`](crates/voxcord-mock-discord), [`sdk/types`](sdk/types/index.d.ts), [`plugins/`](plugins) | **Implemented** | Sandboxed QuickJS worker (`32 MiB` heap, `25 ms` watchdog, circuit breaker, capability checks, `ctx.storage`, live toggle, `eval` disabled), native **Voxcord** category in Discord's settings sidebar (`Voxcord`, `Plugins`, `Themes`, each with its own native icon) + in-window panel (`WKWebView` on macOS, Edge `WebView2` on Windows, backed by a loopback-only token-authenticated `voxcord-ui` server), 5 built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`, `CleanLinks`, `NoReplyMention`), all **off by default**, offline E2E harness |
+| **App & Packaging** | [`voxcord-app`](crates/voxcord-app), [`packaging/`](packaging) | **Beta** | Desktop app that drives the `voxcord` CLI: health checklist, one-click **Patch Discord** / **Repair** / **Remove**, live metrics; invisible background service that routes normal Discord starts through Voxcord; macOS DMG and per-user Windows installer |
 
 ---
 
 ## Documentation
 
-Voxcord follows a **docs-first workflow** — architecture, threat modeling, and feasibility experiments are thoroughly specified before writing production code:
+Voxcord follows a **docs-first workflow** — architecture, threat modeling, and feasibility experiments are specified before writing production code:
 
 ### Master Plan & Overview
 - **[docs/PLAN.md](docs/PLAN.md)** — Vision, 4-layer architecture, repository layout, 5-phase roadmap, and risk matrix.
 
 ### Architecture
-- **[docs/architecture/overview.md](docs/architecture/overview.md)** — System architecture, process/thread topology, IPC contract, and filesystem layout.
-- **[docs/architecture/layer-0-loader.md](docs/architecture/layer-0-loader.md)** — Platform loaders (Windows / macOS / Linux), `exediff` updater coexistence, and Safe Mode.
-- **[docs/architecture/layer-1-network-state.md](docs/architecture/layer-1-network-state.md)** — Proxy vs. in-process hooks, gateway compression/encoding/resume, `voxcord-state`, and `NoTrack`.
-- **[docs/architecture/layer-2-hooks-themes.md](docs/architecture/layer-2-hooks-themes.md)** — Rust ABI hooking (ARM64 & x64), `sigscan`, Ed25519-signed `offsets.json`, and Mana themes.
-- **[docs/architecture/ci-and-workflows.md](docs/architecture/ci-and-workflows.md)** — Planned GitHub Actions workflows (cross-platform CI, security audit, releases, automated offset pipeline).
+- **[docs/architecture/overview.md](docs/architecture/overview.md)** — Runtime topology, IPC contract, and filesystem layout.
+- **[docs/architecture/layer-0-loader.md](docs/architecture/layer-0-loader.md)** — How Voxcord starts Discord on macOS and Windows, updater coexistence, Safe Mode, and uninstall.
+- **[docs/architecture/layer-1-network-state.md](docs/architecture/layer-1-network-state.md)** — Local proxy, gateway compression/encoding, `voxcord-state`, and `NoTrack`.
+- **[docs/architecture/layer-2-hooks-themes.md](docs/architecture/layer-2-hooks-themes.md)** — Rust ABI realities, runtime scanning & hooks (ARM64 & x64), Mana theme patching, and the planned signed offset database.
+- **[docs/architecture/ci-and-workflows.md](docs/architecture/ci-and-workflows.md)** — GitHub Actions workflows (active: CI, security audit, docs check, release; planned: offset pipeline).
 
 ### Specifications
-- **[docs/specs/plugin-api.md](docs/specs/plugin-api.md)** — `.vxplugin` package format, `manifest.json`, capabilities, `@voxcord/types`, QuickJS limits, and CLI workflow.
-- **[docs/specs/theme-format.md](docs/specs/theme-format.md)** — TOML theme schema, Mana token catalog, CSS variable importer, and live reload.
-- **[docs/specs/security-and-testing.md](docs/specs/security-and-testing.md)** — Threat model, token/PII redaction, Ed25519 verification, and `voxcord-mock-discord` test harness.
+- **[docs/specs/plugin-api.md](docs/specs/plugin-api.md)** — Plugin package format, `manifest.json`, capabilities, `@voxcord/types`, QuickJS limits, and what is implemented today.
+- **[docs/specs/theme-format.md](docs/specs/theme-format.md)** — TOML theme schema, Mana tokens, and CSS variable importer.
+- **[docs/specs/security-and-testing.md](docs/specs/security-and-testing.md)** — Threat model, token/PII redaction, and `voxcord-mock-discord` test harness.
 
 ### Reverse Engineering & Phase 0 Results
 - **[docs/recon/phase-0-results.md](docs/recon/phase-0-results.md)** — Final Phase 0 Go/No-Go Summary locking the cross-platform architecture.
 - **[docs/recon/phoenix-2.0.101321.md](docs/recon/phoenix-2.0.101321.md)** — Technical recon report of reference build `phoenix-2.0.101321`.
 - **[docs/recon/exp-0.1-results.md](docs/recon/exp-0.1-results.md)** — macOS & Windows `--proxy-server` + `rustls-platform-verifier` parity results.
 - **[docs/recon/exp-0.2-results.md](docs/recon/exp-0.2-results.md)** — macOS APFS clone + `LC_LOAD_DYLIB` + Keychain/Krisp findings.
-- **[docs/recon/exp-0.4-results.md](docs/recon/exp-0.4-results.md)** — Mana writable `__DATA` theme table (`4 × 752` `u32` RGBA) & Mach-O `sigscan` prototype.
+- **[docs/recon/exp-0.4-results.md](docs/recon/exp-0.4-results.md)** — Mana theme table layout (`4 × 752` `u32` RGBA) & Mach-O `sigscan` prototype.
 - **[docs/recon/exp-0.5-results.md](docs/recon/exp-0.5-results.md)** — Canonical `NoTrack` telemetry blocklist & `exediff` updater audit (macOS & Windows).
 - **[docs/recon/phase-0-runbook.md](docs/recon/phase-0-runbook.md)** — Step-by-step experimental runbook (`Exp 0.1`–`Exp 0.5`).
 
@@ -122,15 +187,17 @@ Voxcord follows a **docs-first workflow** — architecture, threat modeling, and
 
 ## Roadmap
 
-- [x] **Phase 0 — Architecture, Recon & Feasibility (`Exp 0.1`–`0.5`):** Modular docs, cross-platform `--proxy-server` parity (macOS + Windows), macOS APFS clone PoC, Mana writable table layout & `sigscan`, canonical `NoTrack` telemetry audit.
+- [x] **Phase 0 — Architecture, Recon & Feasibility (`Exp 0.1`–`0.5`):** Modular docs, cross-platform `--proxy-server` parity (macOS + Windows), macOS APFS clone PoC, Mana theme table layout & `sigscan`, canonical `NoTrack` telemetry audit.
 - [x] **Phase 1a — Core Rust Workspace & Plugin Runtime:** `voxcord-state` (LRU + SQLite), `voxcord-net` (TLS proxy, `NoTrack`, `zstd`/`zlib`, JSON/ETF), `voxcord-js` (sandboxed QuickJS worker, capabilities, 25 ms watchdog, circuit breaker, `ctx.storage`, live plugin toggle), `voxcord-launcher` CLI, `voxcord-mock-discord` E2E suite, 4 built-in plugins (`MessageLogger`, `SilentTyping`, `LocalNicknames`, `CleanLinks`), cross-platform Rust CI (`macos-15`, `windows-latest`, `ubuntu-latest`) & `security-audit` workflow.
 - [x] **Phase 1b — Config Persistence, Safe Mode, Authenticated IPC & Settings Backend:** `voxcord-core` (`config.toml`, `boot.lock` Safe Mode guard, per-session bearer-authenticated JSON-RPC IPC, `voxcord status`, live `plugins enable/disable`), and `voxcord-ui` (local-only authenticated settings backend with live metrics, plugin toggles & CSS-to-TOML importer — originally a standalone browser dashboard, now served only to the in-Discord settings panel).
 - [x] **Phase 2a — Theme Engine & CSS Importer:** `voxcord-theme` (TOML schema v1, `#RGB`/`rgb()`/`hsl()` → packed `0xRRGGBBAA` compiler, Vencord/BetterDiscord `.theme.css` variable importer, sample themes under `themes/`).
-- [x] **Phase 2b — Theme Application & Release Pipeline:** Verified against live Discord Phoenix (`phoenix-2.0.101321`), theme discovery & watcher, theme manager + CSS saver (in the settings panel), zero-`unsafe` exact-length embedded Mana JSON catalog applier on isolated macOS APFS clones (`themes apply` + `run --themed`), `NoReplyMention` plugin (`http:intercept` body modification), and automated cross-platform Release workflow (`.github/workflows/release.yml`).
-- [x] **Phase 3 (macOS & Windows Native Settings Integration):** Full cross-platform parity across **macOS ARM64** (`native/macos/voxcord_settings.m` + `WKWebView`) and **Windows x64** (`crates/voxcord-win-native` + Edge `WebView2`). Both platforms inject the native **Voxcord** category (`Voxcord`, `Plugins`, `Themes`, each with verified native Discord icons) directly into Discord Phoenix's live GPUI User Settings sidebar above `Log Out` via dynamic binary scanning (`us-logout` → `Vec<SidebarListEntry>::push` + `drop_in_place::<SidebarListEntry>` to prevent double highlights). On macOS, the panel runs on an isolated APFS clone; on Windows, `voxcord_win_native.dll` loads via `CREATE_SUSPENDED` + `LoadLibraryW` from Voxcord's own directory and patches the Mana theme catalog in RAM before `main()` runs — leaving `Discord.exe` 100% untouched on disk. Both platforms auto-theme the embedded panel to match the active Mana theme and support switching between native rows, `Escape`, and the embedded close button.
+- [x] **Phase 2b — Theme Application & Release Pipeline:** Verified against live Discord Phoenix (`phoenix-2.0.101321`), theme discovery, theme manager + CSS saver (in the settings panel), zero-`unsafe` exact-length embedded Mana JSON catalog patcher on isolated macOS APFS clones, `NoReplyMention` plugin (`http:intercept` body modification), and an automated release workflow.
+- [x] **Phase 3 (macOS & Windows Native Settings Integration):** Parity across **macOS ARM64** (`native/macos/voxcord_settings.m` + `WKWebView`) and **Windows x64** (`crates/voxcord-win-native` + Edge `WebView2`). Both platforms inject the native **Voxcord** category (`Voxcord`, `Plugins`, `Themes`, each with verified native Discord icons) into Discord Phoenix's live GPUI User Settings sidebar above `Log Out`. `Vec<SidebarListEntry>::push` is found by scanning the running build (`us-logout` string → code reference) on both platforms; `drop_in_place::<SidebarListEntry>` (used to prevent double highlights) is scanned on Windows and prologue-verified at a build-specific address on macOS. On macOS, Discord runs from an isolated APFS clone; on Windows, `voxcord_win_native.dll` loads via `CREATE_SUSPENDED` + `LoadLibraryW` from Voxcord's own directory and patches the Mana theme catalog in RAM before `main()` runs — leaving `Discord.exe` untouched on disk. Both platforms auto-theme the embedded panel to match the active Mana theme and support switching between native rows, `Escape`, and the embedded close button.
+- [x] **Desktop App & Installers (0.1.0 Beta):** `voxcord-app` (one-click **Patch Discord**, **Repair**, **Remove**, live metrics) with a background service so Discord can be started normally, `voxcord ca install` / `stop` / `uninstall`, macOS DMG and per-user Windows installer built by the release workflow (draft pre-release with `SHA256SUMS`).
 
 > **Branch note:** a fully **native, GPUI-rendered** settings-content prototype (no `WKWebView` — Discord's own renderer draws the Voxcord pages, with click-to-toggle plugins and click-to-apply themes) lives on the [`native-settings`](https://github.com/sluhtie/voxcord/tree/native-settings) branch, with its own `docs/recon/phase-3b-native-content.md`. It is parked as a research track; `main` ships the embeddable-panel approach.
-- [ ] **Phase 4 — Automation & Ecosystem:** Automated Ed25519 offset CI, cross-platform installer, and community registry.
+
+- [ ] **Phase 4 — Automation & Ecosystem:** Automated Ed25519-signed offset pipeline, code-signed installers with auto-update, and a community plugin & theme registry.
 
 ---
 

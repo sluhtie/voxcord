@@ -12,7 +12,7 @@ body:
     attributes:
       label: Affected Layer
       options:
-        - Layer 0 (Loader / Installer / Safe Mode)
+        - Layer 0 (Launcher / App / Safe Mode)
         - Layer 1 (Network / State / Data Plugin)
         - Layer 2 (Native Hooks / Mana Themes)
         - Layer 3 (Plugin API / QuickJS / UI)

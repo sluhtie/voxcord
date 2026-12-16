@@ -3,6 +3,7 @@
 > **Date:** December 15, 2026  
 > **Target Build:** Discord Phoenix `2.0.101321` (macOS ARM64, `binary_sha256 = b002c4049eea6e95a1f2e7d7e4f8affaf9dcebbbdd2cada4f7474a52f93c62f2`)  
 > **Platform Tested:** macOS ARM64 (`aarch64-apple-darwin`) — *Windows x64 parity check pending (`Exp 0.3`)*  
+> **Update:** Windows x64 catalog parity was confirmed later; the same embedded JSON catalog is located and patched on Windows by `voxcord-win-native` (`pe_scan.rs`, `theme_patch.rs`). Voxcord patches that JSON catalog (exact-length `#rrggbbaa` strings) rather than the `__DATA` table directly — see [Layer 2](../architecture/layer-2-hooks-themes.md#5-mana-theme-engine-voxcord-theme).  
 > **Method:** 100% read-only static inspection of Mach-O segments, ARM64 `ADRP+ADD` XRefs, `dyld` chained fixups, and targeted `objdump -d` disassembly — zero binary modifications.
 
 ---

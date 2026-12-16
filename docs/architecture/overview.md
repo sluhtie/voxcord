@@ -1,134 +1,130 @@
 # Architecture Overview
 
-This document describes how Voxcord's four layers interact, its process and thread boundaries, the local IPC protocol, and the cross-platform filesystem layout for macOS, Windows, and Linux.
+This document describes how Voxcord's layers interact at runtime, its process boundaries, the local IPC protocol, and the filesystem layout on macOS, Windows, and Linux.
 
 ---
 
 ## 1. Design Principles
 
 1. **Decoupling from Discord Builds:** Everything bound to Discord's wire protocol or Voxcord's own plugin API (Layers 1 & 3) must never depend directly on binary offsets.
-2. **Graceful Degradation Over Crashes:** When a new Phoenix build ships and a Layer 2 signature fails verification, Voxcord disables only that specific hook — Discord still launches normally, and Layers 1 & 3 continue working.
+2. **Graceful Degradation Over Crashes:** When a new Phoenix build ships and a native target fails verification, Voxcord disables only that specific hook — Discord still launches normally, and Layers 1 & 3 continue working.
 3. **Zero Telemetry Leakage:** Crashes, panics, or anomalous events caused by Voxcord must never reach Discord's `/science`, Sentry, or `errmon` endpoints.
-4. **Least Privilege for Plugins:** No plugin may ever access the user's Discord auth token, arbitrary filesystem paths outside its scoped storage, or host processes.
-5. **Platform Parity (macOS & Windows in Parallel):** All core crates (`voxcord-core`, `voxcord-net`, `voxcord-state`, `voxcord-theme`, `voxcord-js`, `voxcord-ui`) are platform-agnostic Rust; only `voxcord-loader`, parts of `voxcord-installer`, and the hook backend contain OS-specific code.
+4. **Least Privilege for Plugins:** No plugin may ever access the user's Discord auth token, arbitrary filesystem paths outside its scoped storage, or host processes. Plugins are opt-in (all off by default).
+5. **Platform Parity (macOS & Windows in Parallel):** The core crates (`voxcord-core`, `voxcord-net`, `voxcord-state`, `voxcord-theme`, `voxcord-js`, `voxcord-ui`) are platform-agnostic Rust. OS-specific code lives only in `voxcord-launcher` (`macos_native.rs`, `windows_native.rs`, CA trust), `native/macos/voxcord_settings.m`, `voxcord-win-native`, and the desktop app `voxcord-app`.
 
 ---
 
-## 2. Process & Thread Topology
+## 2. Runtime Topology
 
-Depending on Phase 0 outcomes (proxy mode vs. in-process mode), Voxcord supports two runtime topologies behind the exact same plugin and UI APIs:
+Voxcord runs as one local process (`voxcord run`) next to Discord. Discord always talks to the network through Voxcord's local proxy. With `--themed`, Discord additionally gets the native settings integration (macOS: Voxcord's isolated APFS copy of Discord with `libvoxcord_settings.dylib`; Windows: `voxcord_win_native.dll` shipped with Voxcord).
+
+For end users, **Patch Discord** in the desktop app registers a background service (`voxcord-app --background`, autostarted at login via the macOS LaunchAgent `dev.voxcord.agent` or the Windows `HKCU\…\Run` entry "Voxcord"). When the user starts Discord normally, the service restarts it once through `voxcord run --themed`. Discord's own files are never modified. **Remove** in the app (or `voxcord uninstall`) undoes all of this.
 
 ```mermaid
 flowchart LR
-    subgraph DiscordProc["Process: Discord Phoenix"]
-        PhoenixMain["Phoenix Main / GPUI Render Thread"]
-        PhoenixNet["libdiscord Tokio Runtime (REST / Gateway)"]
-        Loader["voxcord-loader (Layer 0)"]
-        HookCore["voxcord-core (Layer 2: Hooks & Mana Themes)"]
-        IPCServer["IPC Server (Unix Socket / Named Pipe)"]
-        JSWorker["voxcord-js Worker Thread (QuickJS)"]
+    subgraph AppProc["Process: voxcord-app (desktop app / --background service)"]
+        App["Patch / Repair / Remove, Discord-start watcher"]
+    end
+
+    subgraph VoxProc["Process: voxcord (CLI / engine)"]
+        LocalProxy["voxcord-net TLS proxy (127.0.0.1:18443)"]
         StateMirror["voxcord-state (LRU + SQLite)"]
+        JSWorker["voxcord-js worker thread (QuickJS)"]
+        IPCServer["Authenticated JSON-RPC IPC (127.0.0.1:18444)"]
+        UIServer["voxcord-ui panel server (127.0.0.1:18445, --themed only)"]
     end
 
-    subgraph ProxyProc["Optional Separate Process: voxcord-net (Proxy Mode)"]
-        LocalProxy["Local HTTP/WS Proxy (127.0.0.1)"]
-    end
-
-    subgraph UIProc["voxcord-ui (loopback backend for the in-Discord settings panel)"]
-        GPUIWindow["Open-Source GPUI Settings & Log Window"]
+    subgraph DiscordProc["Process: Discord Phoenix"]
+        PhoenixNet["libdiscord networking (REST / Gateway)"]
+        Native["Settings integration (dylib / DLL, --themed only)"]
+        Panel["Embedded panel (WKWebView / WebView2)"]
     end
 
     DiscordAPI["Discord REST / Gateway"]
 
-    Loader --> HookCore
-    HookCore <--> PhoenixMain
-    PhoenixNet <-->|LIBDISCORD_* or In-Process Hook| LocalProxy
+    App -->|"runs voxcord doctor / ca install / run --themed / stop / uninstall"| VoxProc
+    App <-->|"status, stop"| IPCServer
+    PhoenixNet <-->|"--proxy-server (CONNECT)"| LocalProxy
     LocalProxy <--> DiscordAPI
     LocalProxy <--> StateMirror
-    LocalProxy <-->|Bounded Channel + Timeout| JSWorker
-    HookCore <--> JSWorker
-    GPUIWindow <-->|Authenticated JSON-RPC 2.0| IPCServer
-    IPCServer <--> HookCore
+    LocalProxy <-->|"Bounded channel + 25 ms budget"| JSWorker
+    Native --> Panel
+    Panel <-->|"HTTP + per-session token"| UIServer
+    UIServer <-->|"Authenticated JSON-RPC"| IPCServer
     IPCServer <--> JSWorker
 ```
 
 ### Why `voxcord-js` Runs on a Dedicated Worker Thread
-- Phoenix's GPUI render thread and `libdiscord`'s networking threads must **never** be blocked by slow or buggy plugin JavaScript.
-- Synchronous interception calls (e.g., `gateway.intercept`) dispatch events over a bounded channel to the `voxcord-js` worker with a strict **timeout budget** (default: `25 ms` per event). If a plugin exceeds the budget, the original event passes through untouched, a fault is recorded, and repeated timeouts trip a circuit breaker that pauses the plugin.
+- The proxy's networking tasks must **never** be blocked by slow or buggy plugin JavaScript.
+- Synchronous interception calls (e.g., `gateway.intercept`) dispatch events over a bounded channel to the `voxcord-js` worker with a strict **timeout budget** (default: `25 ms` per event). If a plugin exceeds the budget, the original event passes through untouched, a fault is recorded, and repeated faults trip a circuit breaker that pauses the plugin.
 
 ---
 
-## 3. IPC Contract (`voxcord-core` ↔ `voxcord-ui`)
+## 3. IPC Contract (`voxcord` ↔ `voxcord-ui` / `voxcord-app` / CLI)
 
-In Phases 1–2, Voxcord's settings interface (`voxcord-ui`) runs as a standalone process built with open-source Zed GPUI. Starting in Phase 3, it remains available as the Safe Mode and diagnostics console.
+The running `voxcord` process exposes a small JSON-RPC 2.0 API. Its clients are the settings-panel server (`voxcord-ui`), the CLI (`voxcord status`, `voxcord plugins enable/disable`, `voxcord stop`), and the desktop app.
 
 ### Transport & Authentication
-- **macOS / Linux:** Unix domain socket at `<runtime_dir>/voxcord-<channel>.sock` with file mode `0600` (owner-only).
-- **Windows:** Named pipe `\\.\pipe\voxcord-<sid>-<channel>` with a restrictive DACL allowing only the current user SID.
-- **Handshake:** On startup, `voxcord-core` generates an ephemeral 256-bit session token and writes it with `0600`/user-only ACL to `<runtime_dir>/ipc.token`. Every IPC client must authenticate with this token in its initial frame.
+- **Transport:** loopback TCP on `127.0.0.1:<ipc_port>` (default `18444`, set in `config.toml`); never bound to `0.0.0.0`.
+- **Authentication:** on startup a fresh 256-bit random token is generated and written together with the port to `<data_dir>/ipc.token` (JSON `{ "port", "token" }`, mode `0600` on Unix). Every request must carry this token; mismatches are rejected with error `-32001`.
+- **Session check:** a leftover `ipc.token` from a killed process is detected by probing the port (`voxcord doctor` reports it as stale).
 
-### Protocol (JSON-RPC 2.0 over Newline-Delimited JSON)
-- **Requests (`voxcord-ui` → `voxcord-core`):**
-  - `system.status` → build version, SHA-256, mode (`normal` | `safe-mode` | `proxy-only`), active layers, hook states.
-  - `plugins.list` / `plugins.enable` / `plugins.disable` / `plugins.reload`
-  - `plugins.getSettings` / `plugins.setSetting`
-  - `themes.list` / `themes.apply` / `themes.importCss` / `themes.inspectTokens`
-  - `diagnostics.exportBundle` → creates a redacted support archive (no tokens/PII).
-- **Server-Push Notifications (`voxcord-core` → `voxcord-ui`):**
-  - `log.entry` (live log stream)
-  - `hook.degraded` (hook disabled due to signature mismatch)
-  - `plugin.fault` (plugin exception or timeout)
+### Methods (implemented)
+
+| Method | Purpose |
+|---|---|
+| `voxcord.status` | Version, proxy address, Safe Mode, NoTrack state, loaded plugins, state-mirror stats, live metrics |
+| `voxcord.shutdown` | Graceful stop of the session (used by `voxcord stop` and the app) |
+| `plugins.list` | Plugins with state and capabilities |
+| `plugins.setEnabled` | Enable/disable a plugin live (`{ id, enabled }`) |
+| `state.stats` | State-mirror statistics |
+| `themes.apply` | Apply a theme (`{ id, restart }`); Discord restarts with the new colors |
+| `themes.reset` | Back to Discord's stock colors (`{ restart }`) |
+
+### Planned
+`plugins.reload`, per-plugin settings (`plugins.getSettings` / `plugins.setSetting`), a redacted diagnostics export, and server-push notifications (`log.entry`, `hook.degraded`, `plugin.fault`).
 
 ---
 
-## 4. Filesystem Layout (Cross-Platform & Multi-Channel)
+## 4. Filesystem Layout
 
-All user data, plugins, themes, and logs live strictly **outside** Discord's installation directory so Discord updates never wipe user files.
+All user data, plugins, themes, and certificates live strictly **outside** Discord's installation directory, so Discord updates never wipe user files and Discord's own files are never modified.
 
 | Purpose | macOS | Windows | Linux |
 |---|---|---|---|
-| **Base Data Directory** | `~/Library/Application Support/Voxcord/` | `%APPDATA%\Voxcord\` | `${XDG_CONFIG_HOME:-~/.config}/voxcord/` |
-| **Cache / Runtime** | `~/Library/Caches/Voxcord/` | `%LOCALAPPDATA%\Voxcord\` | `${XDG_CACHE_HOME:-~/.cache}/voxcord/` |
+| **Config (`config.toml`)** | `~/Library/Application Support/dev.voxcord.Voxcord/` | `%APPDATA%\voxcord\Voxcord\config\` | `${XDG_CONFIG_HOME:-~/.config}/voxcord/` |
+| **Data directory** | `~/Library/Application Support/dev.voxcord.Voxcord/` | `%LOCALAPPDATA%\voxcord\Voxcord\data\` | `${XDG_DATA_HOME:-~/.local/share}/voxcord/` |
 
-### Directory Structure Inside Base Data Directory
+### Contents of the Data Directory
 ```text
-Voxcord/
-├── config.toml                  # Global settings (channel, Safe Mode, update channel)
-├── channels/
-│   ├── stable/
-│   │   ├── state.db             # Optional SQLite cache for voxcord-state
-│   │   ├── boot.lock            # Boot counter for automatic Safe Mode detection
-│   │   └── ipc.token            # Ephemeral IPC session token (0600)
-│   ├── ptb/
-│   └── canary/
-├── plugins/
-│   ├── installed/               # Pre-bundled `.vxplugin` archives
-│   ├── dev/                     # Local user plugins (hot reload)
-│   └── storage/                 # Isolated key-value storage per plugin ID
-├── themes/
-│   ├── *.toml                   # Voxcord themes
-│   └── imported/                # Themes converted from `.theme.css`
-├── offsets/
-│   ├── offsets.json             # Latest Ed25519-signed offset database
-│   └── offsets.json.sig         # Detached Ed25519 signature
-├── backups/                     # Original backups (only if macOS bundle cloning needs metadata)
-└── logs/
-    └── voxcord-YYYY-MM-DD.log   # Rotated, token-redacted diagnostic logs
+<data_dir>/
+├── certs/
+│   ├── ca.pem                   # Per-machine local CA certificate (trusted via `voxcord ca install`)
+│   └── ca.key                   # Its private key — never share
+├── state.sqlite                 # Optional SQLite cache for voxcord-state
+├── boot.lock                    # Boot counter for automatic Safe Mode
+├── ipc.token                    # IPC port + session token of the running session (0600)
+├── plugins/                     # Fallback plugin dir, used only if no built-in plugins dir exists
+├── themes/                      # User themes (*.toml)
+├── themed-phoenix/              # macOS only: Voxcord's isolated APFS copy of Discord.app,
+│                                #   clone.json (build stamp), settings_rva.txt
+└── win_offsets.json             # Windows only: cached scan results for the installed Discord.exe
 ```
+
+Built-in plugins and themes are read from the install (`Voxcord.app/Contents/Resources` on macOS, the install folder on Windows), or from `./plugins` and `./themes` in a development checkout. Themes from all of these locations plus `<data_dir>/themes/` are merged; for plugins, only the first existing directory is used (`--plugins-dir` overrides it).
 
 ---
 
 ## 5. Coexistence with Electron & Multi-Channel Support
 
-Because Discord currently allows toggling between Phoenix and Electron in settings, and users may run **Stable**, **PTB**, and **Canary** side by side:
-- Each release channel maintains an isolated channel ID (`stable`, `ptb`, `canary`), IPC socket, and state cache.
-- The installer explicitly verifies that a target directory is a Phoenix build (marker: `phoenix-<ver>` / GPUI binary). Electron builds are never touched, allowing Vencord/Vesktop to coexist cleanly when Electron is active.
+- Discord currently allows toggling between Phoenix and Electron; Voxcord only ever launches Phoenix builds (discovered per channel: `stable`, `ptb`, `canary`). Electron installs are never touched, so Vencord/Vesktop can coexist.
+- The channel (`config.toml` or `--channel`) selects which Discord install is launched. Config, data, IPC, and state are shared across channels; per-channel isolation is not implemented.
 
 ---
 
 ## Related Documents
 
-- [Layer 0: Loader, Installer & Safe Mode](layer-0-loader.md)
+- [Layer 0: Launcher, Safe Mode & Updater Coexistence](layer-0-loader.md)
 - [Layer 1: Network & State Layer](layer-1-network-state.md)
 - [Layer 2: Native Hooks & Theme Engine](layer-2-hooks-themes.md)
 - [Specification: Plugin API](../specs/plugin-api.md)

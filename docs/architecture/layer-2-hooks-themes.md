@@ -1,7 +1,7 @@
 # Layer 2: Native Hooks, Signature Scanning & Theme Engine
 
-**Crates:** `voxcord-core`, `voxcord-theme`, `tools/sigscan`  
-**Responsibility:** Build-specific native hooks into Phoenix (Mana theme tokens and later native GPUI UI slots) — engineered to minimize fragility under Rust's unstable ABI and protected against untrusted offsets.
+**Crates:** `voxcord-theme` (Mana catalog patcher), `voxcord-win-native` (Windows sidebar hook, panel, in-memory theming), `native/macos/voxcord_settings.m` (macOS sidebar hook & panel), `voxcord-launcher` (`macos_native.rs`: Mach-O scanner, clone patching), `tools/sigscan`  
+**Responsibility:** Build-specific native hooks into Phoenix (Mana theme tokens, the Settings sidebar, and later native GPUI UI slots) — engineered to minimize fragility under Rust's unstable ABI.
 
 ---
 
@@ -25,12 +25,12 @@ Discord Phoenix is a statically linked, fully stripped Rust binary (~340 MB). Tw
 
 ## 2. Platform Hook Backends
 
-| Platform / Arch | Platform Constraints | Planned Backend |
+| Platform / Arch | Platform Constraints | Backend (implemented) |
 |---|---|---|
-| **macOS ARM64 (Apple Silicon)** | Fixed 4-byte instructions; strict W^X enforcement (`vm_protect` / `mach_vm_remap` for code pages); `sys_icache_invalidate` after patching; potential Pointer Authentication (PAC) | **Frida Gum** (`frida-gum` static lib) or minimal custom ARM64 trampoline engine (evaluated in `Exp 0.4`) |
-| **Windows x64** | Variable-length x86_64 instructions; RIP-relative instructions must be relocated into trampolines; `VirtualProtect` + `FlushInstructionCache` | **Frida Gum** or `retour`/`minhook`-class library (sharing `frida-gum` avoids maintaining two instruction relocators) |
+| **macOS ARM64 (Apple Silicon)** | Fixed 4-byte instructions; strict W^X enforcement (`vm_protect` / `mach_vm_remap` for code pages); `sys_icache_invalidate` after patching; potential Pointer Authentication (PAC) | Own minimal ARM64 trampoline in `libvoxcord_settings.dylib` (`install_arm64_hook`), installed only after an exact prologue match |
+| **Windows x64** | Variable-length x86_64 instructions; RIP-relative instructions must be relocated into trampolines; `VirtualProtect` + `FlushInstructionCache` | Own 14-byte absolute-jump detour + trampoline in `voxcord_win_native.dll` (`sidebar_hook.rs`), installed only after an exact 15-byte prologue match |
 
-> **Recommendation:** Statically linking `frida-gum` (without Frida Server/Gadget overhead) provides battle-tested ARM64 and x86_64 instruction relocation under a unified API across both initial target platforms. Final selection occurs in `Exp 0.4`.
+> **Decision:** No third-party hook library is used. [Exp 0.4](../recon/exp-0.4-results.md) showed theming needs no code hooks at all, and the only code hook (the Settings sidebar `Vec<SidebarListEntry>::push`) is small enough for hand-written, prologue-verified trampolines. `frida-gum` remains an option if more hooks are added.
 
 ---
 
@@ -46,7 +46,9 @@ Despite symbol stripping, Phoenix retains ~5,500 first-party `.rs` source paths 
 
 ---
 
-## 4. Signed Offset Database (`offsets.json`)
+## 4. Signed Offset Database (`offsets.json`) — Planned
+
+> **Not implemented yet (Phase 4).** Today no remote offsets are loaded. Native targets are found at runtime by scanning the installed Discord build (`"us-logout"` string → code reference → `Vec<SidebarListEntry>::push`; Mana JSON catalog by content) and verified against exact prologue bytes before patching. On Windows the scan result is cached in `<data_dir>/win_offsets.json`; on macOS `drop_in_place::<SidebarListEntry>` is still a build-specific address that is only used when its prologue matches. The design below is the target for the automated offset pipeline.
 
 Loading unsigned remote offsets and patching machine code is a severe **Remote Code Execution (RCE)** vector if an offset host is compromised. Voxcord enforces cryptographic and structural validation at every step.
 
@@ -93,21 +95,19 @@ Loading unsigned remote offsets and patching machine code is a severe **Remote C
 
 ## 5. Mana Theme Engine (`voxcord-theme`)
 
-Phase 2 delivers fast, crash-safe theming for GPUI without CSS — **and with zero inline code hooks**:
+Voxcord themes GPUI without CSS — **and with zero code hooks**:
 
-### Technical Approach (Confirmed in `Exp 0.4`)
-1. **Writable Static Theme Table (`LazyLock<[ThemeTokens; 4]>`):** Confirmed in [Exp 0.4](../recon/exp-0.4-results.md) on macOS ARM64 (`2.0.101321`):
-   - `mana-gpui-tokens` parses an embedded 4-theme JSON catalog (`dark`, `light`, `midnight`, `darker`; **752 semantic color tokens** each) into a single **writable `__DATA,__data` array** (`4 × 3,112 bytes = 12,448 bytes`, guarded by an adjacent `OnceLock` state word).
-   - Each theme's `Colors` block starts at offset `+0x60` and stores **752 contiguous packed `u32` (`0xRRGGBBAA`)** color entries.
-   - **Direct Data Patch (0% render-loop overhead, zero W^X/ABI hooks):** Once initialized, `voxcord-theme` backs up stock defaults and overwrites target `u32` color slots directly in writable RAM, then triggers a GPUI window redraw.
-2. **Live Reload:** A file watcher (`notify` crate) monitors `Voxcord/themes/`. Saving a `.toml` file re-parses and validates it, writes updated `0xRRGGBBAA` slots to the active theme struct, and triggers a redraw.
-3. **Unknown-Build Fallback:** If `sigscan` / `offsets.json` has not yet published offsets for a brand-new Phoenix build, `voxcord-theme` cleanly degrades while native `ClientTheme` presets unlocked via Layer 1 remain functional.
+### Technical Approach (Implemented)
+1. **Background (Exp 0.4):** `mana-gpui-tokens` parses an embedded 4-theme JSON catalog (`dark`, `light`, `midnight`, `darker`; **752 semantic color tokens** each) into a writable `LazyLock<[ThemeTokens; 4]>` table at startup ([Exp 0.4](../recon/exp-0.4-results.md)). Every color in that JSON catalog is an exact 9-byte `#rrggbbaa` string.
+2. **Exact-Length Catalog Patch:** `voxcord-theme` (`patch_mana_catalog_in_bytes`) locates the embedded catalog and replaces matching 9-byte `#rrggbbaa` strings with the theme's colors — same length, so no offsets shift. Phoenix then builds its token table from the patched catalog on its own.
+   - **macOS:** applied to the cloned binary inside Voxcord's isolated APFS copy of Discord (on disk, then re-signed).
+   - **Windows:** applied in memory by `voxcord_win_native.dll` while `Discord.exe` is suspended before `main()` (`.rdata` pages temporarily made writable); `Discord.exe` on disk is never modified.
+3. **Applying a Theme:** a theme change (Settings → Voxcord → Themes, or `voxcord themes apply`) restarts Discord so the new catalog is parsed. Live reload without a restart is not implemented.
+4. **Unknown-Build Fallback:** if the catalog cannot be found or a token does not match, the patch reports it (`tokens_unmatched`) and Discord keeps its stock colors for those tokens.
 
 ---
 
-## 6. Phase 3 Outlook: Native UI Integration
+## 6. Native UI Integration (Phase 3 Status)
 
-Native GPUI UI hooks (Settings tab, context menus, chat bar buttons, badges) follow the same decoupling rule as plugins:
-- Plugins **never** receive raw GPUI pointers or Rust structs.
-- `voxcord-core` exposes a small set of declarative **UI slots** (`registerContextMenuItem`, `registerChatBarButton`, `registerSettingsPanel`) backed by centrally maintained Layer 2 hooks.
-- When Discord updates Phoenix, only `voxcord-core` needs updated offsets — community plugins keep working unchanged.
+- **Shipped:** the native **Voxcord** category (`Voxcord`, `Plugins`, `Themes`) in Discord's Settings sidebar on macOS and Windows, via the prologue-verified `Vec<SidebarListEntry>::push` hook, plus an embedded HTML panel (`WKWebView` / `WebView2`) served by `voxcord-ui`.
+- **Planned:** declarative **UI slots** for plugins (`registerContextMenuItem`, `registerChatBarButton`, badges) backed by centrally maintained Layer 2 hooks. Plugins will **never** receive raw GPUI pointers or Rust structs, so when Discord updates Phoenix only Voxcord's own hooks need updating — community plugins keep working unchanged.

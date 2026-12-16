@@ -4,6 +4,8 @@
 > **Reference Build:** Discord Phoenix `2.0.101321` (`sha=5738c3cb341ccc1627c2b0a4b3d43728f0d813f7`, `client_build_number=687742`)  
 > **Platforms Verified:** macOS ARM64 (`aarch64-apple-darwin`) & Windows x64 (`x86_64-pc-windows-msvc`)  
 > **Overall Verdict:** **GO — Approved to Begin Phase 1 (Cargo Workspace & Cross-Platform MVP)**
+>
+> **Historical record.** Later decisions superseded parts of this summary: the Windows settings integration (`voxcord run --themed`) loads `voxcord_win_native.dll` from Voxcord's own folder (commit `7448ac9`) instead of the proxy-only Windows scope in Exp 0.3; the companion settings window became the embedded panel inside Discord's settings (`56cc083`); `ClientThemeUnlock` was never built (themes patch the Mana catalog instead). Current state: [PLAN.md](../PLAN.md).
 
 ---
 
@@ -46,6 +48,6 @@
 - [x] Cross-platform Layer 1 transport empirically verified on macOS ARM64 & Windows x64 (`--proxy-server`).
 - [x] Complete `NoTrack` telemetry blocklist audited across macOS & Windows.
 - [x] License (`GPL-3.0`), public repo hygiene, branding, and `docs-check` GitHub Action live.
-- [x] Windows build toolchain (`rustc` + `cargo`) confirmed available on `DESKTOP-LENL8JK`.
-- [ ] Install `rustup` (`rustc` + `cargo`) on macOS development machine prior to running macOS builds/tests.
-- [ ] Initialize root `Cargo.toml` workspace and build `voxcord-mock-discord` + `voxcord-net` + `voxcord-state` + `voxcord-js` + `voxcord-launcher` (Phase 1 MVP).
+- [x] Windows build toolchain (`rustc` + `cargo`) confirmed available on the Windows test machine.
+- [x] Install `rustup` (`rustc` + `cargo`) on macOS development machine prior to running macOS builds/tests.
+- [x] Initialize root `Cargo.toml` workspace and build `voxcord-mock-discord` + `voxcord-net` + `voxcord-state` + `voxcord-js` + `voxcord-launcher` (Phase 1 MVP; commit `e36d413`).

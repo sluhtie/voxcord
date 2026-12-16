@@ -16,7 +16,7 @@ Layer 1 exposes a uniform internal interface (`NetInterceptor`) so plugins and `
 - **TLS & Trust Model (verified on macOS & Windows in `Exp 0.1`):**
   - Phoenix uses `rustls-platform-verifier` (`verification::apple` on macOS, `verification::windows` on Windows) with **no certificate pinning** (`SSL_CERT_FILE` is ignored on macOS).
   - Voxcord generates a unique per-machine local CA (ECDSA P-256, never shared across installs) and installs it with explicit user consent into the **per-user OS trust store** (macOS Login Keychain / Windows `CurrentUser\Root`).
-  - The local proxy binds strictly to `127.0.0.1` (never `0.0.0.0`), dynamically mints leaf certificates only for Discord hostnames (`discord.com`, `*.discord.gg`, `*.sentry.io`, etc.) while blindly tunneling unrelated hosts, and validates upstream Discord certificates strictly over TLS 1.3.
+  - The local proxy binds strictly to `127.0.0.1` (never `0.0.0.0`), dynamically mints leaf certificates only for Discord hostnames (`discord.com`, `*.discord.gg`, `*.sentry.io`, etc.) while blindly tunneling unrelated hosts, and validates upstream Discord certificates with rustls' safe defaults (TLS 1.2 / 1.3).
 
 ### Mode B: In-Process Interception (Fallback / Complement)
 - Fallback only if Discord later introduces certificate pinning or removes `--proxy-server` support:
@@ -49,14 +49,11 @@ flowchart LR
 - **Codec Support:**
   - `encoding=json`: Direct `serde_json` decoding.
   - `encoding=etf` (Erlang External Term Format): Full Rust ETF codec preserving 64-bit Snowflakes as **strings** across the JS bridge (**never** IEEE-754 `f64`, which loses precision above 53 bits).
-  - `encoding=protobuf` (if Phoenix uses Protobuf on the Gateway — checked in `Exp 0.1`): Either a dedicated Protobuf codec or transparent negotiation with upstream if supported.
+  - `encoding=protobuf` (planned, only if Phoenix starts using Protobuf on the Gateway): either a dedicated Protobuf codec or transparent negotiation with upstream. Not implemented.
 
 ### 2.3 Sequence Numbers (`s`) & `resume_gateway_url`
-- **CRITICAL — `resume_gateway_url`:** In the `READY` dispatch payload (Opcode `0`, `t: "READY"`), Discord provides `d.resume_gateway_url` (e.g., `wss://gateway-us-east1-b.discord.gg`).
-  - `voxcord-net` **must** capture that URL, store the real upstream target per session, and rewrite `d.resume_gateway_url` to point back at the local proxy (`ws(s)://127.0.0.1:<port>/resume/<session_id>`).
-  - Otherwise Phoenix bypasses the proxy on its very first reconnect.
-- **Sequence Numbers (`s`):**
-  - When a plugin drops an event (e.g., `MESSAGE_DELETE`), `voxcord-net` tracks the true upstream `s` for heartbeats and resumes toward Discord while maintaining consistent client-facing sequence numbers so Phoenix does not trigger spurious reconnects.
+- **`resume_gateway_url`:** In the `READY` dispatch payload, Discord provides `d.resume_gateway_url` (e.g., `wss://gateway-us-east1-b.discord.gg`). Because Phoenix is launched with `--proxy-server`, reconnects to that host also arrive at the local proxy via `CONNECT` (it matches `*.discord.gg`), so **no rewrite is needed**; `voxcord-net` only logs the captured URL. (A rewrite would only be required for the in-process fallback, Mode B.)
+- **Sequence Numbers (`s`):** Not implemented yet. When a plugin drops an event, client-facing sequence numbers are not renumbered; keeping them consistent across dropped events remains an open item.
 
 ---
 
@@ -87,8 +84,8 @@ Because Phoenix lacks inspectable JS Flux stores like Electron/Vencord, `voxcord
 
 | Store | Primary Key | Populated From | Storage Strategy |
 |---|---|---|---|
-| `messages` | `(channel_id, message_id)` | `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `GET /channels/:id/messages` | In-memory LRU (e.g., 20,000 messages) + optional SQLite (`state.db`) for `MessageLogger` |
-| `users` | `user_id` | `READY`, `GUILD_CREATE`, `MESSAGE_CREATE`, `USER_UPDATE` | In-memory HashMap / LRU |
+| `messages` | `(channel_id, message_id)` | `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `GET /channels/:id/messages` | In-memory LRU (default 20,000 messages) + optional SQLite (`state.sqlite`) for `MessageLogger` |
+| `users` | `user_id` | `READY`, `GUILD_CREATE`, `MESSAGE_CREATE`, `USER_UPDATE` | In-memory LRU (default 10,000 users) |
 | `channels` | `channel_id` | `READY`, `GUILD_CREATE`, `CHANNEL_*` | In-memory HashMap |
 | `guilds` | `guild_id` | `READY`, `GUILD_*` | In-memory HashMap |
 | `voice_states` | `(guild_id, user_id)` | `VOICE_STATE_UPDATE` | In-memory HashMap |
@@ -96,19 +93,23 @@ Because Phoenix lacks inspectable JS Flux stores like Electron/Vencord, `voxcord
 
 ### 4.2 Snowflakes & Memory Bounds
 - All Discord Snowflake IDs are stored as `u64` in Rust and exposed strictly as **strings** to JavaScript.
-- Bounded memory budget: configurable cap (default: 64 MB RAM for the in-memory mirror, optional 30-day SQLite retention for deleted message logs).
+- Bounded memory: the LRU caches are capped by entry count (`StateConfig`: 20,000 messages, 10,000 users by default). A byte budget and a retention policy for the SQLite cache are not implemented.
 
 ### 4.3 Future Enhancement (Phase 2/3): Optional Read-Only Local DB Adapters
 Strings show `rusqlite-0.40.2` and `rusty-leveldb-4.0.2` inside Phoenix. If historical messages or settings are stored unencrypted in local cache DBs, `voxcord-state` may add an optional read-only adapter — while keeping the protocol-driven state mirror as the primary update-stable source of truth.
 
 ---
 
-## 5. Core Layer 1 Plugins (Phase 1 MVP)
+## 5. Built-in Layer 1 Features & Plugins
+
+`NoTrack` is built into `voxcord-net` (always on unless `--disable-notrack` or `config.toml` turns it off). The built-in plugins are **off by default** and only run once enabled (Discord → Settings → Voxcord → Plugins, or `voxcord plugins enable <id>`):
 
 | Plugin | Layer 1 Mechanism |
 |---|---|
-| **`NoTrack`** | Blocks `/science`, `/metrics`, Sentry & `errmon` |
-| **`MessageLogger`** | Intercepts `MESSAGE_DELETE` / `MESSAGE_UPDATE`, retrieves original content from `voxcord-state`, rewrites event / stores edit history |
-| **`SilentTyping`** | Drops outgoing `POST /channels/:id/typing` with local `204` |
-| **`Experiments`** | Enables client experiment/dev flags in experiment configuration payloads |
-| **`ClientThemeUnlock`** | Locally unlocks Discord's built-in `client_theme` / `custom_user_theme` flags (immediate baseline theming ahead of Phase 2) |
+| **`MessageLogger`** | Intercepts `MESSAGE_DELETE`, retrieves the original content from `voxcord-state`, and rewrites the event into a marked `MESSAGE_UPDATE` |
+| **`SilentTyping`** | Drops outgoing `POST /api/v*/channels/:id/typing` |
+| **`LocalNicknames`** | Applies local display nicknames to selected user IDs in incoming messages |
+| **`CleanLinks`** | Strips tracking query parameters (`utm_*`, `fbclid`, `gclid`, …) from links in incoming messages |
+| **`NoReplyMention`** | Disables the automatic ping when replying (`http:intercept` body modification) |
+
+Planned but not started: `Experiments` (client experiment flags) and `ClientThemeUnlock` (Discord's built-in `client_theme` flags).

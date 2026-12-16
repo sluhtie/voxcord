@@ -1,7 +1,17 @@
 # Specification: Plugin Runtime, Manifest & `@voxcord/types` API
 
-**Crates / Packages:** `voxcord-js`, `@voxcord/types`, `@voxcord/cli`  
+**Crates / Packages:** `voxcord-js`, `@voxcord/types` (`sdk/types`), `@voxcord/cli` (planned)  
 **Engine:** QuickJS (via `rquickjs` on a dedicated worker thread)
+
+> **Implemented today**
+> - **Packages:** plain folders `<name>/manifest.json` + `<name>/index.js` (JavaScript, `export default definePlugin({...})`). No `.vxplugin` archives, no `plugins/dev/`, no TypeScript transpiling yet.
+> - **Plugin directory:** a single directory is scanned — the first that exists of: `--plugins-dir` → built-in plugins shipped with the install (`Voxcord.app/Contents/Resources/plugins` or the Windows install folder) → `./plugins` (dev checkout) → `<data_dir>/plugins`. Directories are not merged yet.
+> - **Opt-in:** every plugin is **off by default**. Disabled plugins are registered (listed in the UI) but none of their code runs until enabled — via Discord → Settings → Voxcord → Plugins or `voxcord plugins enable <id>` (applied live).
+> - **Limits:** 32 MiB heap, 25 ms per-event budget, circuit breaker after 5 faults in 60 s, `eval` / `Function` disabled, 10 MiB storage quota.
+> - **`ctx` API:** `settings.get`; `storage.get` / `set` / `delete` (synchronous); `state.messages` / `users` / `guilds`; `gateway.intercept` (`drop`, `modify`, `replaceWith`); `http.intercept` (`respond`, `drop`, `modifyBody`); `logger.info` / `warn` / `error`.
+> - **Not yet implemented:** `settings.set` / `onChange`, `storage.keys`, `state.channels` / `voiceStates` / `currentUser`, `gateway.on`, `action.pass` / `modifyRequest` / `modifyResponse`, `ctx.theme`, `ctx.ui`, `ctx.net`, `logger.debug`, and the `@voxcord/cli` tooling (§5).
+>
+> The rest of this document is the target specification.
 
 ---
 
@@ -46,7 +56,7 @@ my-plugin/
 ```
 
 ### Capability Model (Permissions)
-Before enabling a plugin, `voxcord-ui` clearly displays every requested capability. Calling any undeclared API immediately throws a `PermissionError`:
+The Plugins page in Discord's settings (served by `voxcord-ui`) displays every requested capability next to each plugin. Calling any undeclared API immediately throws a `PermissionError`:
 
 | Capability | Permitted Operations | Risk Level |
 |---|---|---|
@@ -135,7 +145,9 @@ export default definePlugin({
 
 ---
 
-## 5. Developer Workflow (`@voxcord/cli`)
+## 5. Developer Workflow (`@voxcord/cli`) — Planned
+
+> Not implemented yet (Phase 4). Today, write `manifest.json` + `index.js` by hand (see `plugins/` for examples and `sdk/types/index.d.ts` for typings), add the folder to the repository's `plugins/` (or pass a directory with `--plugins-dir`, which replaces the built-in plugin directory), and enable it with `voxcord plugins enable <id>`.
 
 1. `voxcord-cli init my-plugin` → scaffolds a project from `sdk/template/` with TypeScript config, `manifest.json`, and `@voxcord/types`.
 2. `voxcord-cli dev` → rebuilds on save into `Voxcord/plugins/dev/my-plugin/` and triggers a live hot reload via IPC (no Discord restart needed).
