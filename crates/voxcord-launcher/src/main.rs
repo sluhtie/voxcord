@@ -32,7 +32,7 @@ use voxcord_theme::patch_mana_catalog_in_bytes;
 use voxcord_theme::{discover_themes, import_css_theme, ThemeDocument};
 use voxcord_ui::{start_ui_server, UiConfig};
 
-use crate::discovery::discover_phoenix;
+use crate::discovery::{discord_data_blocked, discover_phoenix, PhoenixInstall};
 use crate::paths::VoxcordPaths;
 
 #[derive(Parser)]
@@ -645,6 +645,18 @@ async fn os_shutdown_signal() {
     }
 }
 
+/// Shown when macOS keeps Voxcord out of Discord's data (see [`discord_data_blocked`]).
+const DISCORD_DATA_BLOCKED: &str = "macOS blocks Voxcord from Discord's data. Allow Full Disk Access for Voxcord (System Settings > Privacy & Security > Full Disk Access)";
+
+/// [`discover_phoenix`] with a clear error (not installed, or Discord's data blocked by macOS).
+fn find_phoenix(channel: &str) -> Result<PhoenixInstall> {
+    if discord_data_blocked(channel) {
+        anyhow::bail!(DISCORD_DATA_BLOCKED);
+    }
+    discover_phoenix(channel)
+        .with_context(|| format!("could not find Discord Phoenix for channel '{channel}'"))
+}
+
 /// One-line JSON health summary for the Voxcord app: Discord install, CA trust, running session.
 fn cmd_doctor_json(paths: &VoxcordPaths, channel: &str) -> Result<()> {
     let discord = discover_phoenix(channel).map(|inst| {
@@ -672,6 +684,7 @@ fn cmd_doctor_json(paths: &VoxcordPaths, channel: &str) -> Result<()> {
             "platform": std::env::consts::OS,
             "native_integration": cfg!(any(target_os = "macos", target_os = "windows")),
             "discord": discord,
+            "discord_data_blocked": discord_data_blocked(channel),
             "ca": { "exists": ca_exists, "trusted": ca_trusted },
             "session": { "state": session, "ipc_port": port },
             // Only meaningful while no Voxcord session runs (a session's own Discord counts too).
@@ -716,6 +729,9 @@ fn cmd_doctor(paths: &VoxcordPaths, channel: &str, plugins_dir: Option<PathBuf>)
             if let Some(dist) = inst.active_distribution {
                 println!("Distribution (launcher_settings.toml): {dist}");
             }
+        }
+        None if discord_data_blocked(channel) => {
+            println!("Phoenix    : BLOCKED — {DISCORD_DATA_BLOCKED}");
         }
         None => {
             println!("Phoenix    : NOT FOUND for channel '{channel}'");
@@ -1177,8 +1193,7 @@ fn load_active_theme(paths: &VoxcordPaths) -> Option<voxcord_theme::CompiledThem
 /// rebuild happened.
 #[cfg(target_os = "macos")]
 fn ensure_mac_clone(paths: &VoxcordPaths, channel: &str) -> Result<bool> {
-    let inst = discover_phoenix(channel)
-        .with_context(|| format!("could not find Discord Phoenix for channel '{channel}'"))?;
+    let inst = find_phoenix(channel)?;
     let theme = load_active_theme(paths);
     let wanted = clone_stamp(&inst.version, theme.as_ref().map(|t| t.meta.id.as_str()));
     let clone_bin = paths
@@ -1208,8 +1223,7 @@ fn build_mac_clone(
     compiled: Option<&voxcord_theme::CompiledTheme>,
     patch_all_dark: bool,
 ) -> Result<voxcord_theme::CatalogPatchReport> {
-    let inst = discover_phoenix(channel)
-        .with_context(|| format!("could not find Discord Phoenix for channel '{channel}'"))?;
+    let inst = find_phoenix(channel)?;
     let src_app = inst
         .executable
         .parent()
@@ -1363,13 +1377,7 @@ fn windows_integration_ready(
     let check = (|| -> Result<()> {
         let exe = match phoenix_bin {
             Some(p) => p.to_path_buf(),
-            None => {
-                discover_phoenix(channel)
-                    .with_context(|| {
-                        format!("could not find Discord Phoenix for channel '{channel}'")
-                    })?
-                    .executable
-            }
+            None => find_phoenix(channel)?.executable,
         };
         windows_native::resolve_or_scan_offsets(paths, &exe)?;
         windows_native::find_native_dll()?;
@@ -1409,6 +1417,9 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
     let cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
     let channel = channel_override.unwrap_or_else(|| cfg.channel.clone());
     let port = port_override.unwrap_or(cfg.proxy_port);
+    if phoenix_bin.is_none() && !no_launch && discord_data_blocked(&channel) {
+        anyhow::bail!(DISCORD_DATA_BLOCKED);
+    }
 
     let safe_guard = SafeModeGuard::begin_boot(&paths.boot_lock);
     let safe_mode = safe_guard.is_safe_mode();
@@ -1572,6 +1583,10 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
             };
 
             if quit_first {
+                // Never quit a running Discord that could not be started again.
+                if phoenix_bin.is_none() {
+                    find_phoenix(&channel)?;
+                }
                 discord_proc::quit_all()?;
                 quit_first = false;
             }
@@ -1580,13 +1595,7 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
             let ev = if native_ok {
                 let exe = match phoenix_bin {
                     Some(ref p) => p.clone(),
-                    None => {
-                        discover_phoenix(&channel)
-                            .with_context(|| {
-                                format!("could not find Discord Phoenix for channel '{channel}'")
-                            })?
-                            .executable
-                    }
+                    None => find_phoenix(&channel)?.executable,
                 };
                 let offsets = windows_native::resolve_or_scan_offsets(paths, &exe)?;
                 let dll_path = windows_native::find_native_dll()?;
@@ -1667,13 +1676,7 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
             } else {
                 let exe = match phoenix_bin {
                     Some(ref p) => p.clone(),
-                    None => {
-                        discover_phoenix(&channel)
-                            .with_context(|| {
-                                format!("could not find Discord Phoenix for channel '{channel}'")
-                            })?
-                            .executable
-                    }
+                    None => find_phoenix(&channel)?.executable,
                 };
                 tracing::info!(
                     exe = %exe.display(),
@@ -1724,13 +1727,7 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
                         }
                         themed_bin
                     }
-                    None => {
-                        discover_phoenix(&channel)
-                            .with_context(|| {
-                                format!("could not find Discord Phoenix for channel '{channel}'")
-                            })?
-                            .executable
-                    }
+                    None => find_phoenix(&channel)?.executable,
                 };
                 tracing::info!(
                     exe = %exe.display(),

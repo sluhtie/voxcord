@@ -348,6 +348,8 @@ function friendly(err) {
     return "Your Discord version is newer than this Voxcord supports. Discord keeps working normally; update Voxcord to use it again.";
   if (/certificate|trust|setup is incomplete/i.test(e))
     return "Voxcord's setup is incomplete. Click Repair.";
+  if (/full disk access|discord's data/i.test(e))
+    return "macOS blocks Voxcord from Discord's data. Allow Full Disk Access for Voxcord.";
   if (/could not find discord/i.test(e))
     return "Discord was not found. Make sure the Discord desktop app is installed.";
   return "Voxcord could not start Discord (" + e + "). Open the logs for details.";
@@ -369,7 +371,8 @@ function render() {
   const running = !!s.running;
   const mac = d.platform === "macos";
 
-  setCheck("c-discord", discord ? "done" : (snap ? "bad" : ""), discord ? "v" + discord.version : "");
+  const blocked = !!d.discord_data_blocked;
+  setCheck("c-discord", discord ? "done" : (snap ? "bad" : ""), discord ? "v" + discord.version : (blocked ? "Access needed" : ""));
   setCheck("c-patched", patched ? "done" : (s.patched ? "bad" : ""), patched ? "Done" : "");
   setCheck("c-service", service ? "done" : (s.patched ? "bad" : ""), service ? "Running" : "");
   setCheck("c-run", running ? "done" : "", running ? "Active" : (action === "open" ? "Starting…" : ""));
@@ -379,6 +382,16 @@ function render() {
     badge = "err"; title = "Something is wrong"; desc = s.error;
   } else if (!snap) {
     title = "Checking your setup…"; desc = "One moment.";
+  } else if (blocked && s.locationProblem) {
+    badge = "warn"; title = "Move Voxcord first";
+    desc = s.locationProblem;
+    primary = { label: "Check again", run: refresh };
+  } else if (blocked) {
+    badge = "warn"; title = "Allow access to Discord";
+    desc = "macOS protects Discord's data. To start Discord with your account, Voxcord needs Full Disk Access. Voxcord only uses it for Discord.";
+    hint = "Click <b>Open Settings</b> and turn on <b>Voxcord</b>. If it is not listed, click <b>+</b> and choose Voxcord in Applications. If macOS asks, choose <b>Quit &amp; Reopen</b>.";
+    primary = { label: "Open Settings", run: () => fire("openPrivacy") };
+    row2 = !!s.patched;
   } else if (!discord) {
     badge = "warn"; title = "Discord not found";
     desc = "Install the Discord desktop app, open it once and sign in. Then come back here.";
@@ -417,7 +430,7 @@ function render() {
     primary = { label: action === "open" ? "Starting Discord…" : "Open Discord", busy: action === "open", run: doOpen };
     row2 = true;
   }
-  if (!lastError && s.agentError && s.patched && !running) lastError = friendly(s.agentError);
+  if (!lastError && s.agentError && s.patched && !running && !blocked) lastError = friendly(s.agentError);
 
   $("badge").className = "badge " + (badge === "patch" ? "live" : badge);
   $("badge").innerHTML = ICONS[badge];

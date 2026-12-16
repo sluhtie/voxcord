@@ -44,6 +44,26 @@ pub fn cli() -> Command {
     cmd
 }
 
+/// Agent error while macOS keeps Voxcord out of Discord's data (the app shows a dedicated screen).
+pub const DATA_BLOCKED: &str = "macOS blocks Voxcord from Discord's data (Full Disk Access needed)";
+
+/// macOS: Discord protects its data folder; only apps with Full Disk Access (and what they start)
+/// may read it. Without that, Voxcord can neither find Discord nor start it with the user's account.
+/// Mirrors the CLI's `discord_data_blocked`.
+pub fn discord_data_blocked() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(home) = std::env::var_os("HOME") else {
+            return false;
+        };
+        let base = PathBuf::from(home).join("Library/Application Support/discord");
+        base.is_dir()
+            && matches!(fs::read_dir(&base), Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// Voxcord's data dir: identical to the CLI's `VoxcordPaths` (`ProjectDirs("dev","voxcord","Voxcord")`).
 pub fn data_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("dev", "voxcord", "Voxcord")

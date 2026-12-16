@@ -16,8 +16,9 @@ You also need the **Discord desktop app** (the new client), installed and signed
 ### Mac
 1. Open the `.dmg` and drag **Voxcord** into **Applications**.
 2. Open Voxcord. The first time, macOS says it can't verify the developer, because this beta is not notarized by Apple. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
-3. Click **Patch Discord** and confirm with your password or Touch ID. You only do this once.
-4. Start Discord as usual. If macOS asks whether Discord may use its keychain item, click **Always Allow**.
+3. If Voxcord shows **Allow access to Discord**: click **Open Settings** and turn on **Voxcord** under **Full Disk Access** (or click **+** and choose it in Applications), then choose **Quit & Reopen**. Newer macOS versions protect Discord's data, and Voxcord needs this to start Discord with your account. After a Voxcord update macOS may ask again.
+4. Click **Patch Discord** and confirm with your password or Touch ID. You only do this once.
+5. Start Discord as usual. If macOS asks whether Discord may use its keychain item, click **Always Allow**.
 
 ### Windows
 1. Run `Voxcord-Setup-….exe`. If Windows SmartScreen shows "Windows protected your PC", click **More info → Run anyway**, because this beta is not code-signed. No admin rights are needed.

@@ -23,6 +23,21 @@ pub fn parse_phoenix_version(folder_name: &str) -> Option<Vec<u64>> {
     parts
 }
 
+/// macOS: Discord can protect its data folder (`~/Library/Application Support/discord`). Then only
+/// apps with Full Disk Access, and the processes they start, may read it; everyone else gets
+/// "Operation not permitted". `true` when that protection blocks this process — Voxcord could then
+/// neither find Discord nor start it with the user's account.
+pub fn discord_data_blocked(channel: &str) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let Some(base) = discord_base_dir(channel) else {
+        return false;
+    };
+    base.is_dir()
+        && matches!(fs::read_dir(&base), Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 /// Discovers the newest installed Discord Phoenix executable for the given channel (`stable`, `ptb`, `canary`).
 pub fn discover_phoenix(channel: &str) -> Option<PhoenixInstall> {
     let base_dir = discord_base_dir(channel)?;

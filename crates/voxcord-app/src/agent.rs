@@ -61,6 +61,13 @@ pub fn run() {
     let mut quick_exits = 0u32;
     // Self-update: first check shortly after login, then every few hours.
     let mut next_update_check = Instant::now() + Duration::from_secs(120);
+    // macOS keeps Voxcord out of Discord's data until the user allows Full Disk Access: leave
+    // Discord alone meanwhile (it would start without the user's account).
+    let mut data_blocked = load_last_error().as_deref() == Some(engine::DATA_BLOCKED);
+    if data_blocked && !engine::discord_data_blocked() {
+        data_blocked = false;
+        report(None, blocked_exe.as_deref());
+    }
 
     loop {
         // An engine we started: wait while it starts/runs; learn how it ended.
@@ -120,6 +127,19 @@ pub fn run() {
                 blocked_exe = plain.or_else(|| Some(PathBuf::from("*")));
                 thread::sleep(POLL);
                 continue;
+            }
+            if engine::discord_data_blocked() {
+                if !data_blocked {
+                    data_blocked = true;
+                    log_line(LOG, &format!("not starting: {}", engine::DATA_BLOCKED));
+                    report(Some(engine::DATA_BLOCKED), blocked_exe.as_deref());
+                }
+                thread::sleep(POLL);
+                continue;
+            }
+            if data_blocked {
+                data_blocked = false;
+                report(None, blocked_exe.as_deref());
             }
             match setup_complete() {
                 Ok(()) => match engine::start_engine(plain.is_some()) {
@@ -282,6 +302,13 @@ fn report(err: Option<&str>, blocked_exe: Option<&Path>) {
         })
         .to_string(),
     );
+}
+
+/// The last problem this service reported.
+fn load_last_error() -> Option<String> {
+    let raw = std::fs::read_to_string(engine::data_dir()?.join("agent-status.json")).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    v.get("last_error")?.as_str().map(str::to_string)
 }
 
 /// A block recorded by this same service version (a Voxcord update retries automatically).

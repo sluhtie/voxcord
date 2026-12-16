@@ -1,6 +1,7 @@
 //! The Voxcord window (installer-style): Patch Discord, Repair, Remove, plus live status.
 
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use serde_json::{json, Value};
@@ -19,6 +20,9 @@ const UI_HTML: &str = include_str!("ui.html");
 const LOGO_SVG: &str = include_str!("../../../assets/icon.svg");
 const ICON_PNG: &[u8] = include_bytes!("../../../assets/app/icon-64.png");
 const REPO_URL: &str = "https://github.com/sluhtie/voxcord";
+/// System Settings › Privacy & Security › Full Disk Access (macOS).
+const FULL_DISK_ACCESS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
 
 enum UserEvent {
     /// A JSON message posted by the page (`window.ipc.postMessage`).
@@ -161,6 +165,7 @@ fn handle_page_message(proxy: &EventLoopProxy<UserEvent>, body: &str) {
             }
         }
         "openRepo" => open_external(REPO_URL),
+        "openPrivacy" => open_external(FULL_DISK_ACCESS_URL),
         "quit" => {
             let _ = proxy.send_event(UserEvent::Exit);
         }
@@ -193,6 +198,18 @@ fn snapshot() -> Value {
     let agent_blocked = agent_status
         .as_ref()
         .is_some_and(|v| v.get("blocked_exe").is_some_and(|b| !b.is_null()));
+    // Full Disk Access was just granted: restart the background service once so it picks it up
+    // (and forgets its "blocked" report).
+    let data_blocked = doctor
+        .get("discord_data_blocked")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !data_blocked && agent_error.as_deref() == Some(engine::DATA_BLOCKED) {
+        static RESTARTED: AtomicBool = AtomicBool::new(false);
+        if !RESTARTED.swap(true, Ordering::SeqCst) {
+            let _ = patch::restart_if_installed();
+        }
+    }
     // Whether the in-Discord settings are active for the running session.
     let integration = if running {
         read_json("integration.json")
