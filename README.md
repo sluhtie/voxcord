@@ -29,6 +29,15 @@
 
 </div>
 
+> [!IMPORTANT]
+> **Voxcord is discontinued and this repository is archived.** It gets no more updates, so it will stop working as Discord updates its native client.
+>
+> If you're looking for a client mod for Discord Phoenix, use **[Sunbird](https://github.com/sunbird-tools/sunbird)** ([sunbird.tools](https://sunbird.tools/)). It is actively maintained, runs on Windows, macOS, Linux, Android and iOS, and has a plugin catalog and themes that can restyle Discord's elements, not just its colors.
+>
+> **Already using Voxcord?** Open the Voxcord app and click **Settings → Remove**. That stops Voxcord and removes its background service, its certificate (and the system's trust in it) and Voxcord's copy of Discord. On Windows it also restores your Discord shortcuts. Tick the checkbox to delete your Voxcord settings too. Then delete the app: on macOS, move Voxcord from Applications to the Trash and remove it under **System Settings → Privacy & Security → Full Disk Access**; on Windows, use **Settings → Apps → Installed apps → Voxcord → Uninstall**.
+>
+> The code stays available under the GPL-3.0 for reference.
+
 ---
 
 ## Why Voxcord?
