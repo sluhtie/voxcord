@@ -64,7 +64,7 @@ A lightweight local Rust server (`crates/voxcord-mock-discord`) simulating both 
 - Genuine Discord binaries are **never** committed to the repository or uploaded to public CI artifacts.
 
 ### Tier 4: Pre-Release Manual Smoke Checklist (macOS & Windows)
-- [ ] Fresh install from the DMG / Setup.exe, **Patch Discord**, then a normal Discord start comes up with Voxcord (Stable).
+- [ ] Fresh install from the DMG / Setup.exe, **Patch Discord**, then the Voxcord icon starts Discord with Voxcord (Stable); Discord's own icon starts it without Voxcord and never triggers Discord's boot fallback.
 - [ ] Login and session persistence across restarts.
 - [ ] Voice call + DAVE E2EE working cleanly.
 - [ ] `NoTrack` verified (0 successful `/science` or Sentry uploads in proxy logs).

@@ -106,7 +106,7 @@ flowchart TD
 
 | Layer | Crates | Core Responsibilities | Update Resilience |
 |---|---|---|---|
-| **Layer 0** | `voxcord-launcher`, `voxcord-core`, `voxcord-app` | Build discovery (Stable/PTB/Canary), CA trust, launch (proxy / `--themed` integration), background service for normal Discord starts, `exediff` updater protection, Safe Mode, stop & uninstall | Medium (OS/launcher dependent) |
+| **Layer 0** | `voxcord-launcher`, `voxcord-core`, `voxcord-app` | Build discovery (Stable/PTB/Canary), CA trust, launch (proxy / `--themed` integration), Voxcord icon as Discord launcher + background service, `exediff` updater protection, Safe Mode, stop & uninstall | Medium (OS/launcher dependent) |
 | **Layer 1** | `voxcord-net`, `voxcord-state` | REST/Gateway interception (`zstd`/`zlib`, ETF/JSON), state mirror, `NoTrack` | **High** (protocol-bound) |
 | **Layer 2** | `voxcord-theme`, `voxcord-win-native`, `native/macos`, `voxcord-launcher` (`macos_native.rs`) | Runtime scanning + prologue verification (Ed25519-signed offsets planned), Rust-ABI-safe hooks/data patches, Mana theme patching | **Low** (build-dependent, graceful fallback) |
 | **Layer 3** | `voxcord-js`, `voxcord-ui`, `@voxcord/types` | QuickJS worker with timeouts & capabilities, token redaction, in-Discord settings panel backed by a loopback server over authenticated IPC | **High** (owned API boundary) |
@@ -231,7 +231,7 @@ Full experimental instructions live in [recon/phase-0-runbook.md](recon/phase-0-
 
 ### Phase 4: Automation & Ecosystem
 - [ ] **Automated Offset CI:** Detects new Phoenix builds (Stable, PTB, Canary; macOS + Windows + Linux) → runs `tools/sigscan` → verifies unique hits → publishes Ed25519-signed `offsets.json` automatically loaded by clients.
-- [x] **Desktop App & Installers (0.1.0 Beta):** `voxcord-app` with one-click **Patch Discord** / **Repair** / **Remove** and a login background service (`voxcord-app --background`) that routes normal Discord starts through Voxcord; macOS DMG and per-user Windows installer; `voxcord uninstall [--purge]`.
+- [x] **Desktop App & Installers (0.1.0 Beta):** `voxcord-app` with one-click **Patch Discord** / **Repair** / **Remove** and the Voxcord icon as Discord's launcher, a login background service (`voxcord-app --background`) for starts and updates; macOS DMG and per-user Windows installer; `voxcord uninstall [--purge]`.
 - [x] **Self-update:** the background service checks GitHub Releases every 6 h and installs newer versions while no Voxcord session runs; the installer is verified against `SHA256SUMS.txt`. The app shows available updates and can turn automatic updates off. Plugin and theme settings are also in the app (Plugins / Themes tabs), so Voxcord stays usable when a new Discord build is not supported yet.
 - [ ] **Installer follow-ups:** code signing / notarization, and signing the release checksums (Ed25519) so updates are verified against a key embedded in the app rather than only against GitHub.
 - [ ] **Community Ecosystem:** Curated plugin & theme registry, developer documentation, and `@voxcord/cli` for building and packaging user plugins.

@@ -32,7 +32,12 @@ enum UserEvent {
     Exit,
 }
 
-pub fn run() {
+/// Opens the Voxcord window. Without `force_window`, a patched and ready setup starts Discord with
+/// Voxcord instead (the Voxcord icon is Discord's launcher).
+pub fn run(force_window: bool) {
+    if !force_window && launch_discord_directly() {
+        return;
+    }
     thread::spawn(patch::ensure_agent);
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -158,6 +163,13 @@ fn handle_page_message(proxy: &EventLoopProxy<UserEvent>, body: &str) {
         "repair" => spawn_reply(proxy, id, || repair().map(|()| json!({}))),
         "remove" => spawn_reply(proxy, id, move || remove(purge)),
         "openDiscord" => spawn_reply(proxy, id, || open_discord().map(|()| json!({}))),
+        "restartDiscord" => spawn_reply(proxy, id, || restart_discord().map(|()| json!({}))),
+        "setStartAtLogin" => {
+            let on = flag("on");
+            spawn_reply(proxy, id, move || {
+                patch::set_start_at_login(on).map(|()| json!({ "startAtLogin": on }))
+            });
+        }
         "plugins" => spawn_reply(proxy, id, || {
             cli_json(&["plugins", "list", "--json"]).ok_or_else(|| "could not list plugins".into())
         }),
@@ -237,9 +249,6 @@ fn snapshot() -> Value {
         .as_ref()
         .and_then(|v| v.get("last_error").and_then(Value::as_str))
         .map(str::to_string);
-    let agent_blocked = agent_status
-        .as_ref()
-        .is_some_and(|v| v.get("blocked_exe").is_some_and(|b| !b.is_null()));
     // Full Disk Access was just granted: restart the background service once so it picks it up
     // (and forgets its "blocked" report).
     let data_blocked = doctor
@@ -266,7 +275,9 @@ fn snapshot() -> Value {
         "running": running,
         "status": status,
         "agentError": agent_error,
-        "agentBlocked": agent_blocked,
+        // A Discord opened from its own icon (runs without Voxcord).
+        "plainRunning": !running && doctor.get("discord_running").and_then(Value::as_bool).unwrap_or(false),
+        "startAtLogin": patch::start_at_login(),
         "integration": integration,
         "autoUpdate": settings::auto_update(),
         "updateSupported": update::supported(),
@@ -316,7 +327,54 @@ fn open_discord() -> Result<(), String> {
     if patch::agent_request("start").as_deref() == Some("ok") {
         return Ok(());
     }
+    engine::start_engine(false).map(|_| ())
+}
+
+/// Quits a Discord that runs without Voxcord (cleanly) and starts it again with Voxcord.
+fn restart_discord() -> Result<(), String> {
+    if engine::session_running() {
+        return Ok(());
+    }
+    if patch::agent_request("restart").as_deref() == Some("ok") {
+        return Ok(());
+    }
     engine::start_engine(true).map(|_| ())
+}
+
+/// The Voxcord icon as Discord's launcher: when Discord is patched, set up and not running yet,
+/// start it with Voxcord and skip the window. Returns whether Discord was started.
+fn launch_discord_directly() -> bool {
+    if !patch::autostart_installed()
+        || patch::location_problem().is_some()
+        || engine::session_running()
+    {
+        return false;
+    }
+    let Some(doctor) = cli_json(&["doctor", "--json"]) else {
+        return false;
+    };
+    let ready = doctor.get("discord").is_some_and(|d| !d.is_null())
+        && doctor.pointer("/ca/trusted").and_then(Value::as_bool) == Some(true)
+        && doctor.get("discord_data_blocked").and_then(Value::as_bool) != Some(true)
+        && doctor.get("discord_running").and_then(Value::as_bool) != Some(true);
+    if !ready {
+        return false;
+    }
+    patch::ensure_agent();
+    open_discord().is_ok()
+}
+
+/// `voxcord-app --start-discord` (login entry): start Discord with Voxcord once the background
+/// service is up. A Discord that is already running (e.g. by its own autostart) is left alone.
+pub fn start_discord_at_login() {
+    for _ in 0..60 {
+        if patch::agent_running() {
+            let _ = patch::agent_request("start");
+            return;
+        }
+        thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let _ = engine::start_engine(false);
 }
 
 fn cli_json(args: &[&str]) -> Option<Value> {

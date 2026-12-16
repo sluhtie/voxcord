@@ -2,8 +2,12 @@
 //!
 //! - `voxcord-app` opens the Voxcord window (installer-style): **Patch Discord**, **Repair**,
 //!   **Remove** and live status.
+//!   Once Discord is patched, opening the app starts Discord with Voxcord right away (the window
+//!   only opens when something needs attention or Discord already runs).
 //! - `voxcord-app --background` is the invisible background service registered by "Patch Discord":
-//!   it makes every normal Discord start a Voxcord start.
+//!   it starts Discord with Voxcord on request and installs updates.
+//! - `voxcord-app --window` always opens the window (after installs and updates).
+//! - `voxcord-app --start-discord` starts Discord with Voxcord (optional login entry).
 //! - `voxcord-app --remove` / `--stop-service` / `--restart-service` are used by the Windows
 //!   installer (uninstall, before and after an update).
 //!
@@ -29,6 +33,7 @@ mod update;
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--background") => agent::run(),
+        Some("--start-discord") => app::start_discord_at_login(),
         Some("--remove") => {
             if let Err(err) = patch::remove() {
                 eprintln!("{err}");
@@ -42,7 +47,8 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        _ => app::run(),
+        Some("--window") => app::run(true),
+        _ => app::run(false),
     }
 }
 

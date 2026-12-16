@@ -64,23 +64,6 @@ pub fn discord_data_blocked() -> bool {
     false
 }
 
-/// Opens the Voxcord app window (from the background service).
-pub fn open_app() {
-    #[cfg(target_os = "macos")]
-    {
-        // <Voxcord.app>/Contents/MacOS/voxcord-app → <Voxcord.app>
-        if let Some(bundle) = exe_dir().ancestors().nth(2) {
-            let _ = Command::new("/usr/bin/open").arg(bundle).spawn();
-        }
-    }
-    #[cfg(windows)]
-    {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = Command::new(exe).spawn();
-        }
-    }
-}
-
 /// Identifies this exact build of the app: the executable's size and modification time. A
 /// reinstall replaces the file even when the version number stays the same.
 pub fn build_id() -> String {

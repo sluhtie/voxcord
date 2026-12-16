@@ -55,9 +55,9 @@ Name: "{autodesktop}\Voxcord"; Filename: "{app}\voxcord-app.exe"; Tasks: desktop
 [Run]
 ; After an update: restart the background service (only if Discord was patched).
 Filename: "{app}\voxcord-app.exe"; Parameters: "--restart-service"; Flags: runhidden waituntilterminated
-Filename: "{app}\voxcord-app.exe"; Description: "Open Voxcord"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\voxcord-app.exe"; Parameters: "--window"; Description: "Open Voxcord"; Flags: nowait postinstall skipifsilent
 ; Self-update started from the Voxcord window (`/OPENAPP=1`): reopen the window afterwards.
-Filename: "{app}\voxcord-app.exe"; Flags: nowait; Check: OpenAppAfterUpdate
+Filename: "{app}\voxcord-app.exe"; Parameters: "--window"; Flags: nowait; Check: OpenAppAfterUpdate
 
 [UninstallDelete]
 ; Web view data of older builds lived next to the app.

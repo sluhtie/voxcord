@@ -32,7 +32,9 @@ use voxcord_theme::patch_mana_catalog_in_bytes;
 use voxcord_theme::{discover_themes, import_css_theme, ThemeDocument};
 use voxcord_ui::{start_ui_server, UiConfig};
 
-use crate::discovery::{discord_data_blocked, discover_phoenix, PhoenixInstall};
+use crate::discovery::{
+    discord_data_blocked, discover_phoenix, restore_phoenix_after_fallback, PhoenixInstall,
+};
 use crate::paths::VoxcordPaths;
 
 #[derive(Parser)]
@@ -1417,8 +1419,23 @@ async fn cmd_run(paths: &VoxcordPaths, opts: RunOptions) -> Result<()> {
     let cfg = VoxcordConfig::load_or_default(&paths.config_file)?;
     let channel = channel_override.unwrap_or_else(|| cfg.channel.clone());
     let port = port_override.unwrap_or(cfg.proxy_port);
-    if phoenix_bin.is_none() && !no_launch && discord_data_blocked(&channel) {
-        anyhow::bail!(DISCORD_DATA_BLOCKED);
+    if phoenix_bin.is_none() && !no_launch {
+        if discord_data_blocked(&channel) {
+            anyhow::bail!(DISCORD_DATA_BLOCKED);
+        }
+        // A second Discord would only hand over to the running one (and count as a failed start).
+        if !quit_running_discord && discord_proc::is_running() {
+            anyhow::bail!(
+                "Discord is already running without Voxcord. Quit it first, or let Voxcord restart it."
+            );
+        }
+        match restore_phoenix_after_fallback(&channel) {
+            Ok(true) => tracing::info!(
+                "Discord had switched back to its previous desktop client after failed starts; switched it to the new client again"
+            ),
+            Ok(false) => {}
+            Err(err) => tracing::warn!(error = %err, "could not switch Discord back to its new desktop client"),
+        }
     }
 
     let safe_guard = SafeModeGuard::begin_boot(&paths.boot_lock);

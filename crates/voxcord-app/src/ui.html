@@ -234,6 +234,15 @@
     <div class="card rows" id="theme-list"><p class="note" style="padding:16px">Loading…</p></div>
    </div>
    <div class="tab" id="tab-settings" hidden>
+    <div class="section" id="startup-section" hidden>
+      <p class="section-title">Startup</p>
+      <div class="card rows">
+        <div class="row">
+          <div class="info"><div class="t">Open Discord when I log in</div><div class="s">Starts Discord with Voxcord. Turn off Discord's own “Open Discord” at startup so it doesn't start twice.</div></div>
+          <button class="switch" id="login-switch" aria-label="Open Discord with Voxcord when I log in"></button>
+        </div>
+      </div>
+    </div>
     <div class="section" id="update-section" hidden>
       <p class="section-title">Updates</p>
     <div class="card rows" id="update-card">
@@ -329,6 +338,8 @@ function friendly(err) {
     return "Voxcord's setup is incomplete. Click Repair.";
   if (/full disk access|discord's data/i.test(e))
     return "macOS blocks Voxcord from Discord's data. Allow Full Disk Access for Voxcord.";
+  if (/already running without voxcord/i.test(e))
+    return "Discord is already running without Voxcord. Click Restart with Voxcord.";
   if (/could not find discord/i.test(e))
     return "Discord was not found. Make sure the Discord desktop app is installed.";
   return "Voxcord could not start Discord (" + e + "). Open the logs for details.";
@@ -380,9 +391,9 @@ function render() {
     primary = { label: "Check again", run: refresh };
   } else if (!s.patched) {
     badge = "patch"; title = "Patch Discord";
-    desc = "Adds Voxcord to Discord. Afterwards you simply start Discord as usual: Voxcord is always included. Discord's own files are not changed.";
+    desc = "Sets up Voxcord once. Afterwards you open Discord with the Voxcord icon and it starts with Voxcord. Discord's own files are not changed.";
     primary = { label: "Patch Discord", busy: action === "patch", run: doPatch };
-    hint = "Your system asks you to confirm Voxcord's certificate once (" + (mac ? "password or Touch ID" : "click Yes") + "). If Discord is open, it restarts once.";
+    hint = "Your system asks you to confirm Voxcord's certificate once (" + (mac ? "password or Touch ID" : "click Yes") + ").";
   } else if (!patched || !service) {
     badge = "warn"; title = "Voxcord needs a repair";
     desc = !trusted ? "The certificate trust is missing." : "The Voxcord background service is not running.";
@@ -394,13 +405,16 @@ function render() {
     badge = "live"; title = "Voxcord is active";
     desc = "Discord runs with Voxcord. You can close this window.";
     hint = "Plugins and themes: in Discord, open <b>Settings</b> and scroll down to <b>Voxcord</b>.";
-  } else if (s.agentBlocked) {
-    badge = "warn"; title = "Voxcord is paused";
-    desc = "Voxcord could not start with your current Discord, so Discord runs normally without Voxcord for now. Try again, or click Repair.";
-    primary = { label: action === "open" ? "Starting Discord…" : "Try again", busy: action === "open", run: doOpen };
+  } else if (s.plainRunning) {
+    badge = "warn"; title = "Discord runs without Voxcord";
+    desc = "Discord was opened from its own icon. Restart it with Voxcord?";
+    primary = { label: action === "open" ? "Restarting Discord…" : "Restart with Voxcord", busy: action === "open", run: doRestart };
   } else {
-    badge = "ok"; title = "Discord is patched";
-    desc = "Start Discord as usual and Voxcord is included automatically. You can close this window.";
+    badge = "ok"; title = "Ready";
+    desc = "Open Discord with the Voxcord icon and it starts with Voxcord. Discord opened from its own icon runs without Voxcord.";
+    hint = mac
+      ? "Tip: keep Voxcord in your Dock. Right-click its icon, then <b>Options → Keep in Dock</b>."
+      : "Tip: pin Voxcord to <b>Start</b> or the <b>taskbar</b>.";
     primary = { label: action === "open" ? "Starting Discord…" : "Open Discord", busy: action === "open", run: doOpen };
   }
   if (!lastError && s.agentError && s.patched && !running && !blocked) lastError = friendly(s.agentError);
@@ -431,6 +445,9 @@ function render() {
   $("hint").innerHTML = hint;
   $("error").hidden = !lastError;
   $("error").textContent = lastError || "";
+
+  $("startup-section").hidden = !s.patched;
+  $("login-switch").classList.toggle("on", !!s.startAtLogin);
 
   const btn = $("primary");
   $("home-actions").hidden = tab !== "home" || !primary;
@@ -468,6 +485,10 @@ async function run(name, cmd, args) {
 
 const doPatch = () => run("patch", "patch");
 const doRepair = () => { selectTab("home"); return run("repair", "repair"); };
+async function doRestart() {
+  await run("open", "restartDiscord");
+  setTimeout(() => { if (action === "open") { action = null; render(); } }, 45000);
+}
 async function doOpen() {
   await run("open", "openDiscord");
   // Starting can take a little while (first start / after Discord updates); stop the spinner later.
@@ -628,6 +649,11 @@ $("update-btn").onclick = async () => {
   action = "update"; renderUpdate(); render();
   const r = await call("installUpdate");
   if (!r.ok) { action = null; lastError = r.error; render(); renderUpdate(); }
+};
+$("login-switch").onclick = async () => {
+  const r = await call("setStartAtLogin", { on: !(snap && snap.startAtLogin) });
+  if (!r.ok) { lastError = r.error; }
+  await refresh();
 };
 $("auto-switch").onclick = async () => {
   await call("setAutoUpdate", { on: !(snap && snap.autoUpdate) });

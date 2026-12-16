@@ -38,6 +38,46 @@ pub fn discord_data_blocked(channel: &str) -> bool {
         && matches!(fs::read_dir(&base), Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
+/// Discord switches itself back to its previous desktop client ("app") after the new one failed to
+/// start a few times in a row (`install-state/handoff.toml`: `trigger = "boot_fallback"`), e.g.
+/// when it was closed while starting. Then even Voxcord's copy hands over to the old client.
+/// Switches Discord back to the new client (`launcher_settings.toml`: `distribution = "phoenix"`)
+/// and clears the failed-start counter. Only undoes that automatic fallback, never a deliberate
+/// choice. Returns whether anything was changed.
+pub fn restore_phoenix_after_fallback(channel: &str) -> std::io::Result<bool> {
+    match discord_base_dir(channel) {
+        Some(base) => restore_phoenix_after_fallback_in(&base),
+        None => Ok(false),
+    }
+}
+
+/// [`restore_phoenix_after_fallback`] for Discord's data folder `base` (testable offline).
+pub fn restore_phoenix_after_fallback_in(base: &Path) -> std::io::Result<bool> {
+    let handoff_path = base.join("install-state").join("handoff.toml");
+    let Ok(raw) = fs::read_to_string(&handoff_path) else {
+        return Ok(false);
+    };
+    let Ok(handoff) = toml::from_str::<toml::Table>(&raw) else {
+        return Ok(false);
+    };
+    let is_fallback = handoff.get("trigger").and_then(toml::Value::as_str) == Some("boot_fallback")
+        && handoff.get("to").and_then(toml::Value::as_str) == Some("app");
+    if !is_fallback {
+        return Ok(false);
+    }
+    let settings_path = base.join("launcher_settings.toml");
+    let mut settings = fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|raw| toml::from_str::<toml::Table>(&raw).ok())
+        .unwrap_or_default();
+    settings.insert("distribution".into(), toml::Value::String("phoenix".into()));
+    let text = toml::to_string(&settings).map_err(std::io::Error::other)?;
+    fs::write(&settings_path, text)?;
+    fs::remove_file(&handoff_path)?;
+    let _ = fs::remove_file(base.join("phoenix").join("boot-state"));
+    Ok(true)
+}
+
 /// Discovers the newest installed Discord Phoenix executable for the given channel (`stable`, `ptb`, `canary`).
 pub fn discover_phoenix(channel: &str) -> Option<PhoenixInstall> {
     let base_dir = discord_base_dir(channel)?;
@@ -143,6 +183,40 @@ fn discord_base_dir(channel: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undoes_only_discords_automatic_fallback() {
+        let dir = std::env::temp_dir().join(format!("voxcord-fallback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("install-state")).unwrap();
+        fs::create_dir_all(dir.join("phoenix")).unwrap();
+        fs::write(
+            dir.join("launcher_settings.toml"),
+            "distribution = \"app\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("phoenix/boot-state"), "{\"attempts\":3}").unwrap();
+
+        // A deliberate switch (no boot_fallback) is left alone.
+        fs::write(
+            dir.join("install-state/handoff.toml"),
+            "from = \"phoenix\"\nto = \"app\"\ntrigger = \"user\"\n",
+        )
+        .unwrap();
+        assert!(!restore_phoenix_after_fallback_in(&dir).unwrap());
+
+        fs::write(
+            dir.join("install-state/handoff.toml"),
+            "version = 1\nfrom = \"phoenix\"\nto = \"app\"\ntrigger = \"boot_fallback\"\n",
+        )
+        .unwrap();
+        assert!(restore_phoenix_after_fallback_in(&dir).unwrap());
+        let settings = fs::read_to_string(dir.join("launcher_settings.toml")).unwrap();
+        assert!(settings.contains("distribution = \"phoenix\""));
+        assert!(!dir.join("install-state/handoff.toml").exists());
+        assert!(!dir.join("phoenix/boot-state").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn picks_highest_phoenix_version() {

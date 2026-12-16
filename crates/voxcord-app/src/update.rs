@@ -153,7 +153,12 @@ fn install_file(dmg: &Path, reopen_app: bool) -> Result<(), String> {
         .status();
     result?;
     if reopen_app {
-        let _ = Command::new("open").arg("-n").arg(&bundle).spawn();
+        // `--window`: show the app (it would otherwise start Discord right away).
+        let _ = Command::new("open")
+            .arg("-n")
+            .arg(&bundle)
+            .args(["--args", "--window"])
+            .spawn();
     }
     Ok(())
 }

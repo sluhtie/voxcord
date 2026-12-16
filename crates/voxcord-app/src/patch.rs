@@ -1,10 +1,14 @@
 //! "Patch Discord": registers Voxcord's invisible background service to start with the user's
-//! session, so every normal Discord start runs with Voxcord. Discord's own files are never touched.
+//! session; it starts Discord with Voxcord when the Voxcord icon is clicked and installs updates.
+//! Discord's own files are never touched.
 //!
 //! - macOS: a per-user LaunchAgent `~/Library/LaunchAgents/dev.voxcord.agent.plist`.
 //! - Windows: the per-user Run entry `HKCU\…\CurrentVersion\Run\Voxcord`.
 //!
 //! Both start `voxcord-app --background` (see `agent.rs`).
+//!
+//! Optional "start Discord at login": a second entry (`dev.voxcord.start-discord` /
+//! `Run\VoxcordStartDiscord`) runs `voxcord-app --start-discord` once per login.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -22,10 +26,14 @@ pub const AGENT_PORT: u16 = 18446;
 
 #[cfg(target_os = "macos")]
 const AGENT_LABEL: &str = "dev.voxcord.agent";
+#[cfg(target_os = "macos")]
+const LOGIN_LABEL: &str = "dev.voxcord.start-discord";
 #[cfg(windows)]
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
 const RUN_VALUE: &str = "Voxcord";
+#[cfg(windows)]
+const LOGIN_RUN_VALUE: &str = "VoxcordStartDiscord";
 
 /// Sends one command line to the running background service and returns its reply.
 pub fn agent_request(cmd: &str) -> Option<String> {
@@ -170,8 +178,10 @@ pub fn install() -> Result<(), String> {
     Err("the Voxcord background service did not start".into())
 }
 
-/// Stops the background service and removes its autostart registration.
+/// Stops the background service and removes its autostart registration (and the optional
+/// "start Discord at login" entry).
 pub fn remove() -> Result<(), String> {
+    let _ = set_start_at_login(false);
     #[cfg(target_os = "macos")]
     {
         if let Ok(domain) = gui_domain() {
@@ -196,6 +206,82 @@ pub fn remove() -> Result<(), String> {
             .status();
     }
     stop_agent();
+    Ok(())
+}
+
+/// Whether Discord is started with Voxcord when the user logs in.
+pub fn start_at_login() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        launch_agents_dir()
+            .map(|d| d.join(format!("{LOGIN_LABEL}.plist")).is_file())
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("reg");
+        hidden(&mut cmd)
+            .args(["query", RUN_KEY, "/v", LOGIN_RUN_VALUE])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+/// Turns "start Discord with Voxcord at login" on or off. Takes effect at the next login (the
+/// entry is only registered, not run now).
+pub fn set_start_at_login(on: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let plist = launch_agents_dir()
+            .ok_or("cannot determine the LaunchAgents folder")?
+            .join(format!("{LOGIN_LABEL}.plist"));
+        if on {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            if let Some(dir) = plist.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&plist, login_plist(&exe)).map_err(|e| e.to_string())?;
+        } else {
+            if let Ok(domain) = gui_domain() {
+                let _ = Command::new("launchctl")
+                    .args(["bootout", &format!("{domain}/{LOGIN_LABEL}")])
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            if plist.exists() {
+                std::fs::remove_file(&plist).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("reg");
+        hidden(&mut cmd).stdout(Stdio::null()).stderr(Stdio::null());
+        if on {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let value = format!("\"{}\" --start-discord", exe.display());
+            cmd.args([
+                "add",
+                RUN_KEY,
+                "/v",
+                LOGIN_RUN_VALUE,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &value,
+                "/f",
+            ]);
+        } else {
+            cmd.args(["delete", RUN_KEY, "/v", LOGIN_RUN_VALUE, "/f"]);
+        }
+        let status = cmd.status().map_err(|e| e.to_string())?;
+        if on && !status.success() {
+            return Err(format!("could not register the login entry ({status})"));
+        }
+    }
     Ok(())
 }
 
@@ -234,12 +320,13 @@ fn spawn_agent(exe: &std::path::Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+fn launch_agents_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/LaunchAgents"))
+}
+
+#[cfg(target_os = "macos")]
 fn plist_path() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| {
-        PathBuf::from(h)
-            .join("Library/LaunchAgents")
-            .join(format!("{AGENT_LABEL}.plist"))
-    })
+    launch_agents_dir().map(|d| d.join(format!("{AGENT_LABEL}.plist")))
 }
 
 #[cfg(target_os = "macos")]
@@ -277,6 +364,34 @@ fn launch_agent_plist(exe: &std::path::Path) -> String {
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key>
   <dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+/// Runs `voxcord-app --start-discord` once when the user logs in.
+#[cfg(target_os = "macos")]
+fn login_plist(exe: &std::path::Path) -> String {
+    let exe = exe
+        .display()
+        .to_string()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{LOGIN_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe}</string>
+    <string>--start-discord</string>
+  </array>
+  <key>RunAtLoad</key><true/>
   <key>ProcessType</key><string>Interactive</string>
 </dict>
 </plist>

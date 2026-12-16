@@ -18,15 +18,15 @@ You also need the **Discord desktop app** (the new client), installed and signed
 2. Open Voxcord. The first time, macOS says it can't verify the developer, because this beta is not notarized by Apple. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
 3. If Voxcord shows **Allow access to Discord**: click **Open Settings** and turn on **Voxcord** under **Full Disk Access** (or click **+** and choose it in Applications), then choose **Quit & Reopen**. Newer macOS versions protect Discord's data, and Voxcord needs this to start Discord with your account. macOS keeps this permission across Voxcord updates.
 4. Click **Patch Discord** and confirm with your password or Touch ID. You only do this once.
-5. Start Discord as usual. macOS now asks for Discord's permissions in Voxcord's name, for example *“Voxcord” would like to receive keystrokes* (push-to-talk) or microphone access. Allow what you'd allow Discord. If macOS asks whether Discord may use its keychain item, click **Always Allow**.
+5. Open Discord with the **Voxcord** icon (keep it in your Dock: right-click → **Options → Keep in Dock**). It starts Discord with Voxcord. macOS now asks for Discord's permissions in Voxcord's name, for example *“Voxcord” would like to receive keystrokes* (push-to-talk) or microphone access. Allow what you'd allow Discord. If macOS asks whether Discord may use its keychain item, click **Always Allow**.
 
 ### Windows
 1. Run `Voxcord-Setup-….exe`. If Windows SmartScreen shows "Windows protected your PC", click **More info → Run anyway**, because this beta is not code-signed. No admin rights are needed.
 2. Open **Voxcord** from the Start menu.
 3. Click **Patch Discord** and confirm the certificate prompt with **Yes**. You only do this once.
-4. Start Discord as usual.
+4. Open Discord with the **Voxcord** icon from the Start menu (pin it to Start or the taskbar).
 
-That's it: from now on just start Discord as usual and Voxcord is included automatically. Plugins and themes are in Discord under **Settings → Voxcord**, and also in the Voxcord app. All plugins are off until you turn them on. Voxcord updates itself automatically; you can turn that off in the app.
+That's it: from now on open Discord with the Voxcord icon and Voxcord is included. Discord opened from its own icon runs without Voxcord; the Voxcord app then offers **Restart with Voxcord**. To start Discord with Voxcord at login, turn on **Settings → Open Discord when I log in** in the app. Plugins and themes are in Discord under **Settings → Voxcord**, and also in the Voxcord app. All plugins are off until you turn them on. Voxcord updates itself automatically; you can turn that off in the app.
 
 ## What's inside
 - **Voxcord section in Discord's settings** with an overview, plugins and themes.
